@@ -1,0 +1,447 @@
+import { useEffect, useState } from "react";
+
+type HealthResponse = {
+  ok: boolean;
+};
+
+type Card = {
+  id: string;
+  subject: string;
+  senderName: string;
+  senderEmail: string;
+  receivedAt: string;
+  status: "NEW" | "CONTACTED" | "NEGOTIATION" | "WON" | "LOST";
+  priority: "LOW" | "MEDIUM" | "HIGH";
+  assignedAgent: string | null;
+  lastContactAt: string | null;
+  source: "EMAIL" | "MANUAL";
+  createdAt: string;
+  updatedAt: string;
+};
+
+type Comment = {
+  id: string;
+  cardId: string;
+  text: string;
+  createdAt: string;
+};
+
+const statusColumns = [
+  { key: "NEW", label: "Nuevo" },
+  { key: "CONTACTED", label: "Contactado" },
+  { key: "NEGOTIATION", label: "Negociación" },
+  { key: "WON", label: "Ganado" },
+  { key: "LOST", label: "Perdido" }
+] as const;
+
+const DEFAULT_API_URL = "http://localhost:3001";
+
+export default function App() {
+  const [status, setStatus] = useState<string>("idle");
+  const [result, setResult] = useState<HealthResponse | null>(null);
+  const [cards, setCards] = useState<Card[]>([]);
+  const [cardsLoading, setCardsLoading] = useState<boolean>(false);
+  const [cardsError, setCardsError] = useState<string | null>(null);
+  const [selectedCard, setSelectedCard] = useState<Card | null>(null);
+  const [formStatus, setFormStatus] = useState<Card["status"]>("NEW");
+  const [formPriority, setFormPriority] = useState<Card["priority"]>("MEDIUM");
+  const [formAssignedAgent, setFormAssignedAgent] = useState<string>("");
+  const [formLastContactAt, setFormLastContactAt] = useState<string>("");
+  const [saving, setSaving] = useState<boolean>(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState<boolean>(false);
+  const [commentsError, setCommentsError] = useState<string | null>(null);
+  const [newComment, setNewComment] = useState<string>("");
+  const [commentSaving, setCommentSaving] = useState<boolean>(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const apiUrl = import.meta.env.VITE_API_URL || DEFAULT_API_URL;
+
+  const loadCards = async () => {
+    setCardsLoading(true);
+    setCardsError(null);
+    try {
+      const res = await fetch(`${apiUrl}/cards`);
+      const data = (await res.json()) as Card[];
+      setCards(data);
+    } catch (error) {
+      setCardsError("Error loading cards.");
+    } finally {
+      setCardsLoading(false);
+    }
+  };
+
+  const checkApi = async () => {
+    setStatus("loading");
+    setResult(null);
+    try {
+      const res = await fetch(`${apiUrl}/health`);
+      const data = (await res.json()) as HealthResponse;
+      setResult(data);
+      setStatus("done");
+    } catch (error) {
+      setStatus("error");
+    }
+  };
+
+  const createSampleCard = async () => {
+    try {
+      await fetch(`${apiUrl}/cards`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: "Sample lead from demo",
+          senderName: "Jane Doe",
+          senderEmail: "jane.doe@example.com",
+          source: "MANUAL"
+        })
+      });
+      await loadCards();
+    } catch (error) {
+      setCardsError("Error creating card.");
+    }
+  };
+
+  const clearCards = async () => {
+    try {
+      await fetch(`${apiUrl}/cards`, { method: "DELETE" });
+      setCards([]);
+    } catch (error) {
+      setCardsError("Error clearing cards.");
+    }
+  };
+
+  const openCard = (card: Card) => {
+    setSelectedCard(card);
+    setFormStatus(card.status);
+    setFormPriority(card.priority);
+    setFormAssignedAgent(card.assignedAgent ?? "");
+    setFormLastContactAt(
+      card.lastContactAt ? card.lastContactAt.slice(0, 16) : ""
+    );
+    setSaveError(null);
+    setComments([]);
+    setNewComment("");
+    loadComments(card.id);
+  };
+
+  const closeModal = () => {
+    setSelectedCard(null);
+    setComments([]);
+    setNewComment("");
+    setSaveError(null);
+    setCommentError(null);
+  };
+
+  const loadComments = async (cardId: string) => {
+    setCommentsLoading(true);
+    setCommentsError(null);
+    try {
+      const res = await fetch(`${apiUrl}/cards/${cardId}/comments`);
+      const data = (await res.json()) as Comment[];
+      setComments(data);
+    } catch (error) {
+      setCommentsError("Error loading comments.");
+    } finally {
+      setCommentsLoading(false);
+    }
+  };
+
+  const saveCard = async () => {
+    if (!selectedCard) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const body = {
+        status: formStatus,
+        priority: formPriority,
+        assignedAgent: formAssignedAgent.trim() || null,
+        lastContactAt: formLastContactAt
+          ? new Date(formLastContactAt).toISOString()
+          : null
+      };
+      const res = await fetch(`${apiUrl}/cards/${selectedCard.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) {
+        throw new Error("Failed to save");
+      }
+      const updated = (await res.json()) as Card;
+      setCards((prev) =>
+        prev.map((cardItem) => (cardItem.id === updated.id ? updated : cardItem))
+      );
+      setSelectedCard(updated);
+    } catch (error) {
+      setSaveError("Error saving card.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const addComment = async () => {
+    if (!selectedCard) return;
+    const text = newComment.trim();
+    if (!text) {
+      setCommentError("Comment is required.");
+      return;
+    }
+    setCommentSaving(true);
+    setCommentError(null);
+    try {
+      const res = await fetch(`${apiUrl}/cards/${selectedCard.id}/comments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text })
+      });
+      if (!res.ok) {
+        throw new Error("Failed to add comment");
+      }
+      setNewComment("");
+      await loadComments(selectedCard.id);
+    } catch (error) {
+      setCommentError("Error adding comment.");
+    } finally {
+      setCommentSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    loadCards();
+  }, []);
+
+  const formatDate = (value: string | null) => {
+    if (!value) return "—";
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return "—";
+    return parsed.toLocaleString();
+  };
+
+  const calcDaysNoFollowUp = (card: Card) => {
+    const base = card.lastContactAt ?? card.receivedAt;
+    const parsed = new Date(base);
+    if (Number.isNaN(parsed.getTime())) return "—";
+    const diffMs = Date.now() - parsed.getTime();
+    const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+    return `${days} day${days === 1 ? "" : "s"}`;
+  };
+
+  const cardsByStatus = statusColumns.reduce<Record<Card["status"], Card[]>>(
+    (acc, column) => {
+      acc[column.key] = cards.filter((card) => card.status === column.key);
+      return acc;
+    },
+    {
+      NEW: [],
+      CONTACTED: [],
+      NEGOTIATION: [],
+      WON: [],
+      LOST: []
+    }
+  );
+
+  return (
+    <div className="page">
+      <main className="card">
+        <h1>DGTLABS Kanban MVP</h1>
+        <p>Internal MVP for lead intake + Kanban visibility.</p>
+        <button onClick={checkApi} disabled={status === "loading"}>
+          {status === "loading" ? "Checking..." : "Check API"}
+        </button>
+        <button onClick={createSampleCard} style={{ marginLeft: 12 }}>
+          Create sample card
+        </button>
+        <button onClick={clearCards} style={{ marginLeft: 12 }}>
+          Clear cards
+        </button>
+
+        <div className="result">
+          {status === "idle" && <span>Click the button to check API status.</span>}
+          {status === "error" && (
+            <span className="error">Error reaching API.</span>
+          )}
+          {status === "done" && result && (
+            <pre>{JSON.stringify(result, null, 2)}</pre>
+          )}
+        </div>
+
+        <section className="cards">
+          <h2>Kanban</h2>
+          {cardsLoading && <div>Loading cards...</div>}
+          {cardsError && <div className="error">{cardsError}</div>}
+          {!cardsLoading && !cardsError && cards.length === 0 && (
+            <div>No cards yet.</div>
+          )}
+          {!cardsLoading && cards.length > 0 && (
+            <div className="kanban">
+              {statusColumns.map((column) => (
+                <div key={column.key} className="kanban-column">
+                  <div className="kanban-header">
+                    <span className="kanban-title">{column.key}</span>
+                    <span className="kanban-subtitle">{column.label}</span>
+                    <span className="kanban-count">
+                      {cardsByStatus[column.key].length}
+                    </span>
+                  </div>
+                  <div className="kanban-cards">
+                    {cardsByStatus[column.key].length === 0 && (
+                      <div className="kanban-empty">Sin cards</div>
+                    )}
+                    {cardsByStatus[column.key].map((card) => (
+                      <button
+                        key={card.id}
+                        className="kanban-card"
+                        type="button"
+                        onClick={() => openCard(card)}
+                      >
+                        <div className="card-subject">{card.subject}</div>
+                        <div className="card-meta">
+                          <span>{card.senderName}</span>
+                          <span>{card.senderEmail}</span>
+                        </div>
+                        <div className="card-meta">
+                          <span>Received: {formatDate(card.receivedAt)}</span>
+                          <span>Priority: {card.priority}</span>
+                        </div>
+                        <div className="card-meta">
+                          <span>Assigned: {card.assignedAgent ?? "—"}</span>
+                          <span>
+                            Last contact: {formatDate(card.lastContactAt)}
+                          </span>
+                        </div>
+                        <div className="card-meta">
+                          <span>
+                            Days no follow up: {calcDaysNoFollowUp(card)}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </main>
+
+      {selectedCard && (
+        <div className="modal-overlay" onClick={closeModal}>
+          <div
+            className="modal"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div>
+                <h3>{selectedCard.subject}</h3>
+                <p>
+                  {selectedCard.senderName} • {selectedCard.senderEmail}
+                </p>
+              </div>
+              <button className="modal-close" onClick={closeModal} type="button">
+                ×
+              </button>
+            </div>
+
+            <div className="modal-body">
+              <div className="form-grid">
+                <label>
+                  Status
+                  <select
+                    value={formStatus}
+                    onChange={(event) =>
+                      setFormStatus(event.target.value as Card["status"])
+                    }
+                  >
+                    {statusColumns.map((column) => (
+                      <option key={column.key} value={column.key}>
+                        {column.key}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Priority
+                  <select
+                    value={formPriority}
+                    onChange={(event) =>
+                      setFormPriority(event.target.value as Card["priority"])
+                    }
+                  >
+                    <option value="LOW">LOW</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="HIGH">HIGH</option>
+                  </select>
+                </label>
+                <label>
+                  Assigned agent
+                  <input
+                    value={formAssignedAgent}
+                    onChange={(event) => setFormAssignedAgent(event.target.value)}
+                    placeholder="Unassigned"
+                  />
+                </label>
+                <label>
+                  Last contact at
+                  <input
+                    type="datetime-local"
+                    value={formLastContactAt}
+                    onChange={(event) => setFormLastContactAt(event.target.value)}
+                  />
+                </label>
+                <div className="readonly-field">
+                  Days no follow up
+                  <span>{calcDaysNoFollowUp(selectedCard)}</span>
+                </div>
+                <div className="readonly-field">
+                  Received at
+                  <span>{formatDate(selectedCard.receivedAt)}</span>
+                </div>
+              </div>
+
+              {saveError && <div className="error">{saveError}</div>}
+              <button onClick={saveCard} disabled={saving} type="button">
+                {saving ? "Saving..." : "Save"}
+              </button>
+            </div>
+
+            <div className="modal-comments">
+              <h4>Comments</h4>
+              {commentsLoading && <div>Loading comments...</div>}
+              {commentsError && <div className="error">{commentsError}</div>}
+              {!commentsLoading && comments.length === 0 && (
+                <div className="muted">No comments yet.</div>
+              )}
+              {comments.length > 0 && (
+                <ul className="comment-list">
+                  {comments.map((comment) => (
+                    <li key={comment.id} className="comment-item">
+                      <div>{comment.text}</div>
+                      <span className="comment-date">
+                        {formatDate(comment.createdAt)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <textarea
+                value={newComment}
+                onChange={(event) => setNewComment(event.target.value)}
+                placeholder="Add a comment..."
+                rows={3}
+              />
+              {commentError && <div className="error">{commentError}</div>}
+              <button
+                onClick={addComment}
+                disabled={commentSaving}
+                type="button"
+              >
+                {commentSaving ? "Adding..." : "Add Comment"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

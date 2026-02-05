@@ -1,0 +1,220 @@
+import express from "express";
+import dotenv from "dotenv";
+import { prisma } from "./prisma";
+
+dotenv.config();
+
+const app = express();
+const port = Number(process.env.PORT) || 3001;
+
+app.use(express.json());
+
+// Allow the Vite dev server to call the API from a different origin
+app.use((_req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  if (_req.method === "OPTIONS") {
+    res.sendStatus(204);
+    return;
+  }
+  next();
+});
+
+app.get("/health", (_req, res) => {
+  res.json({ ok: true });
+});
+
+const cardStatusValues = ["NEW", "CONTACTED", "NEGOTIATION", "WON", "LOST"] as const;
+const priorityValues = ["LOW", "MEDIUM", "HIGH"] as const;
+const sourceValues = ["EMAIL", "MANUAL"] as const;
+
+type CardStatus = (typeof cardStatusValues)[number];
+type Priority = (typeof priorityValues)[number];
+type Source = (typeof sourceValues)[number];
+
+const isInList = <T extends string>(value: unknown, list: readonly T[]): value is T =>
+  typeof value === "string" && list.includes(value as T);
+
+const parseDate = (value: unknown) => {
+  if (typeof value !== "string") return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const normalizeText = (value: unknown, maxLength: number) => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) return null;
+  return trimmed;
+};
+
+app.get("/cards", async (_req, res) => {
+  const cards = await prisma.card.findMany({
+    orderBy: { receivedAt: "desc" }
+  });
+  res.json(cards);
+});
+
+app.delete("/cards", async (_req, res) => {
+  await prisma.card.deleteMany();
+  res.status(204).send();
+});
+
+app.post("/cards", async (req, res) => {
+  const { subject, senderName, senderEmail, receivedAt, source } = req.body ?? {};
+
+  if (
+    typeof subject !== "string" ||
+    typeof senderName !== "string" ||
+    typeof senderEmail !== "string"
+  ) {
+    res.status(400).json({ error: "Invalid payload" });
+    return;
+  }
+
+  const receivedAtValue = receivedAt ? parseDate(receivedAt) : new Date();
+  if (!receivedAtValue) {
+    res.status(400).json({ error: "Invalid receivedAt" });
+    return;
+  }
+
+  let sourceValue: Source = "MANUAL";
+  if (source !== undefined) {
+    if (!isInList(source, sourceValues)) {
+      res.status(400).json({ error: "Invalid source" });
+      return;
+    }
+    sourceValue = source;
+  }
+
+  const card = await prisma.card.create({
+    data: {
+      subject,
+      senderName,
+      senderEmail,
+      receivedAt: receivedAtValue,
+      source: sourceValue
+    }
+  });
+
+  res.status(201).json(card);
+});
+
+app.patch("/cards/:id", async (req, res) => {
+  const { id } = req.params;
+  const { priority, assignedAgent, lastContactAt, status } = req.body ?? {};
+
+  const data: {
+    priority?: Priority;
+    assignedAgent?: string | null;
+    lastContactAt?: Date | null;
+    status?: CardStatus;
+  } = {};
+
+  if (priority !== undefined) {
+    if (!isInList(priority, priorityValues)) {
+      res.status(400).json({ error: "Invalid priority" });
+      return;
+    }
+    data.priority = priority;
+  }
+
+  if (assignedAgent !== undefined) {
+    if (assignedAgent === null) {
+      data.assignedAgent = null;
+    } else if (typeof assignedAgent === "string") {
+      data.assignedAgent = assignedAgent;
+    } else {
+      res.status(400).json({ error: "Invalid assignedAgent" });
+      return;
+    }
+  }
+
+  if (lastContactAt !== undefined) {
+    if (lastContactAt === null) {
+      data.lastContactAt = null;
+    } else {
+      const parsed = parseDate(lastContactAt);
+      if (!parsed) {
+        res.status(400).json({ error: "Invalid lastContactAt" });
+        return;
+      }
+      data.lastContactAt = parsed;
+    }
+  }
+
+  if (status !== undefined) {
+    if (!isInList(status, cardStatusValues)) {
+      res.status(400).json({ error: "Invalid status" });
+      return;
+    }
+    data.status = status;
+  }
+
+  const card = await prisma.card.update({
+    where: { id },
+    data
+  });
+
+  res.json(card);
+});
+
+app.patch("/cards/:id/move", async (req, res) => {
+  const { id } = req.params;
+  const { status } = req.body ?? {};
+
+  if (!isInList(status, cardStatusValues)) {
+    res.status(400).json({ error: "Invalid status" });
+    return;
+  }
+
+  const card = await prisma.card.update({
+    where: { id },
+    data: { status }
+  });
+
+  res.json(card);
+});
+
+app.get("/cards/:id/comments", async (req, res) => {
+  const { id } = req.params;
+  const card = await prisma.card.findUnique({ where: { id } });
+  if (!card) {
+    res.status(404).json({ error: "Card not found" });
+    return;
+  }
+
+  const comments = await prisma.comment.findMany({
+    where: { cardId: id },
+    orderBy: { createdAt: "asc" }
+  });
+  res.json(comments);
+});
+
+app.post("/cards/:id/comments", async (req, res) => {
+  const { id } = req.params;
+  const text = normalizeText(req.body?.text, 2000);
+  if (!text) {
+    res.status(400).json({ error: "Invalid text" });
+    return;
+  }
+
+  const card = await prisma.card.findUnique({ where: { id } });
+  if (!card) {
+    res.status(404).json({ error: "Card not found" });
+    return;
+  }
+
+  const comment = await prisma.comment.create({
+    data: {
+      cardId: id,
+      text
+    }
+  });
+  res.status(201).json(comment);
+});
+
+app.listen(port, () => {
+  console.log(`API listening on http://localhost:${port}`);
+});
