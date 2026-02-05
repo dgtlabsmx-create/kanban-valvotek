@@ -55,7 +55,9 @@ button:disabled {
 }
 
 .card-subject {
-  font-weight: 600;
+  font-weight: 700;
+  font-size: 15px;
+  color: #0f172a;
   margin-bottom: 6px;
 }
 

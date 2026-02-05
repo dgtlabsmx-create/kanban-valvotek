@@ -205,6 +205,8 @@ export default function App() {
   const [lastFetchAt, setLastFetchAt] = useState<string | null>(null);
   const apiUrl = import.meta.env.VITE_API_URL || DEFAULT_API_URL;
 
+  const syncEnabled =
+    String(import.meta.env.VITE_EMAIL_SYNC_ENABLED ?? "true") === "true";
   const autoRefreshEnabled =
     String(import.meta.env.VITE_AUTO_REFRESH ?? "true") === "true";
   const refreshIntervalMs =
@@ -366,6 +368,10 @@ export default function App() {
   };
 
   const runSyncFlow = async () => {
+    if (!syncEnabled) {
+      setCardsError("Sync deshabilitado (solo lectura).");
+      return;
+    }
     if (syncInFlightRef.current) return;
     syncInFlightRef.current = true;
     try {
@@ -487,12 +493,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!autoRefreshEnabled) return;
+    if (!autoRefreshEnabled || !syncEnabled) return;
     const interval = setInterval(() => {
       runSyncFlow();
     }, refreshIntervalMs);
     return () => clearInterval(interval);
-  }, [autoRefreshEnabled, refreshIntervalMs, lastFetchAt]);
+  }, [autoRefreshEnabled, refreshIntervalMs, lastFetchAt, syncEnabled]);
 
   return (
     <div className="page">
@@ -502,7 +508,7 @@ export default function App() {
         <button onClick={checkApi} disabled={status === "loading"}>
           {status === "loading" ? "Checking..." : "Check API"}
         </button>
-        <button onClick={runSyncFlow} style={{ marginLeft: 12 }}>
+        <button onClick={runSyncFlow} style={{ marginLeft: 12 }} disabled={!syncEnabled}>
           Sync RFQ Emails
         </button>
         <button onClick={createSampleCard} style={{ marginLeft: 12 }}>
