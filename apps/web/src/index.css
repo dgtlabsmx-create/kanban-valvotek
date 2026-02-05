@@ -138,24 +138,6 @@ button:disabled {
   gap: 8px;
 }
 
-.drag-handle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: #e2e8f0;
-  color: #475569;
-  font-weight: 700;
-  cursor: grab;
-  user-select: none;
-}
-
-.drag-handle:active {
-  cursor: grabbing;
-}
-
 .overlay-card {
   box-shadow: 0 16px 30px rgba(15, 23, 42, 0.18);
   border-color: #cbd5f5;

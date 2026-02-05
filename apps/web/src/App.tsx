@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -45,7 +45,7 @@ type Comment = {
 const statusColumns = [
   { key: "NEW", label: "Nuevo" },
   { key: "CONTACTED", label: "Contactado" },
-  { key: "NEGOTIATION", label: "Negociación" },
+  { key: "NEGOTIATION", label: "Negociacion" },
   { key: "WON", label: "Ganado" },
   { key: "LOST", label: "Perdido" }
 ] as const;
@@ -74,16 +74,16 @@ const buildStatusBuckets = (cards: Card[]) => {
 };
 
 const formatDate = (value: string | null) => {
-  if (!value) return "—";
+  if (!value) return "-";
   const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return "—";
+  if (Number.isNaN(parsed.getTime())) return "-";
   return parsed.toLocaleString();
 };
 
 const calcDaysNoFollowUp = (card: Card) => {
   const base = card.lastContactAt ?? card.receivedAt;
   const parsed = new Date(base);
-  if (Number.isNaN(parsed.getTime())) return "—";
+  if (Number.isNaN(parsed.getTime())) return "-";
   const diffMs = Date.now() - parsed.getTime();
   const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
   return `${days} day${days === 1 ? "" : "s"}`;
@@ -92,9 +92,10 @@ const calcDaysNoFollowUp = (card: Card) => {
 type SortableCardProps = {
   card: Card;
   onOpen: (card: Card) => void;
+  isDraggingRef: React.MutableRefObject<boolean>;
 };
 
-function SortableCard({ card, onOpen }: SortableCardProps) {
+function SortableCard({ card, onOpen, isDraggingRef }: SortableCardProps) {
   const {
     attributes,
     listeners,
@@ -116,18 +117,15 @@ function SortableCard({ card, onOpen }: SortableCardProps) {
       style={style}
       className="kanban-card"
       type="button"
-      onClick={() => onOpen(card)}
+      onClick={() => {
+        if (isDraggingRef.current) return;
+        onOpen(card);
+      }}
+      {...attributes}
+      {...listeners}
     >
       <div className="card-header">
         <div className="card-subject">{card.subject}</div>
-        <span
-          className="drag-handle"
-          onClick={(event) => event.stopPropagation()}
-          {...attributes}
-          {...listeners}
-        >
-          ::
-        </span>
       </div>
       <div className="card-meta">
         <span>{card.senderName}</span>
@@ -138,7 +136,7 @@ function SortableCard({ card, onOpen }: SortableCardProps) {
         <span>Priority: {card.priority}</span>
       </div>
       <div className="card-meta">
-        <span>Assigned: {card.assignedAgent ?? "—"}</span>
+        <span>Assigned: {card.assignedAgent ?? "-"}</span>
         <span>Last contact: {formatDate(card.lastContactAt)}</span>
       </div>
       <div className="card-meta">
@@ -154,9 +152,10 @@ type ColumnProps = {
   cards: Card[];
   onOpen: (card: Card) => void;
   isOver: boolean;
+  isDraggingRef: React.MutableRefObject<boolean>;
 };
 
-function Column({ status, label, cards, onOpen, isOver }: ColumnProps) {
+function Column({ status, label, cards, onOpen, isOver, isDraggingRef }: ColumnProps) {
   return (
     <div className={`kanban-column${isOver ? " is-over" : ""}`}>
       <div className="kanban-header">
@@ -168,7 +167,12 @@ function Column({ status, label, cards, onOpen, isOver }: ColumnProps) {
         <div className="kanban-cards">
           {cards.length === 0 && <div className="kanban-empty">Sin cards</div>}
           {cards.map((card) => (
-            <SortableCard key={card.id} card={card} onOpen={onOpen} />
+            <SortableCard
+              key={card.id}
+              card={card}
+              onOpen={onOpen}
+              isDraggingRef={isDraggingRef}
+            />
           ))}
         </div>
       </SortableContext>
@@ -196,9 +200,12 @@ export default function App() {
   const [commentSaving, setCommentSaving] = useState<boolean>(false);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const isDraggingRef = useRef<boolean>(false);
   const apiUrl = import.meta.env.VITE_API_URL || DEFAULT_API_URL;
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
+  );
 
   const loadCards = async () => {
     setCardsLoading(true);
@@ -361,6 +368,9 @@ export default function App() {
     const activeCardId = event.active.id;
     const overId = event.over?.id;
     setActiveId(null);
+    setTimeout(() => {
+      isDraggingRef.current = false;
+    }, 0);
 
     if (!overId) return;
     if (activeCardId === overId) return;
@@ -394,8 +404,9 @@ export default function App() {
 
     const previousCards = cards;
     const buckets = buildStatusBuckets(cards);
-    const fromList = buckets[current.status].filter((card) => card.id !== current.id);
-    buckets[current.status] = fromList;
+    buckets[current.status] = buckets[current.status].filter(
+      (card) => card.id !== current.id
+    );
     const targetList = buckets[targetStatus];
     const insertIndex = overCard
       ? targetList.findIndex((card) => card.id === overCard.id)
@@ -471,8 +482,14 @@ export default function App() {
             <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}
-              onDragStart={(event) => setActiveId(String(event.active.id))}
-              onDragCancel={() => setActiveId(null)}
+              onDragStart={(event) => {
+                isDraggingRef.current = true;
+                setActiveId(String(event.active.id));
+              }}
+              onDragCancel={() => {
+                isDraggingRef.current = false;
+                setActiveId(null);
+              }}
               onDragEnd={handleDragEnd}
             >
               <div className="kanban">
@@ -483,6 +500,7 @@ export default function App() {
                     label={column.label}
                     cards={cardsByStatus[column.key]}
                     onOpen={openCard}
+                    isDraggingRef={isDraggingRef}
                   />
                 ))}
               </div>
@@ -504,10 +522,7 @@ export default function App() {
 
       {selectedCard && (
         <div className="modal-overlay" onClick={closeModal}>
-          <div
-            className="modal"
-            onClick={(event) => event.stopPropagation()}
-          >
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
             <div className="modal-header">
               <div>
                 <h3>{selectedCard.subject}</h3>
@@ -516,7 +531,7 @@ export default function App() {
                 </p>
               </div>
               <button className="modal-close" onClick={closeModal} type="button">
-                ×
+                x
               </button>
             </div>
 
@@ -628,9 +643,10 @@ type DroppableColumnProps = {
   label: string;
   cards: Card[];
   onOpen: (card: Card) => void;
+  isDraggingRef: React.MutableRefObject<boolean>;
 };
 
-function DroppableColumn({ status, label, cards, onOpen }: DroppableColumnProps) {
+function DroppableColumn({ status, label, cards, onOpen, isDraggingRef }: DroppableColumnProps) {
   const { setNodeRef, isOver } = useDroppable({
     id: `column:${status}`,
     data: { type: "column", status }
@@ -638,7 +654,14 @@ function DroppableColumn({ status, label, cards, onOpen }: DroppableColumnProps)
 
   return (
     <div ref={setNodeRef}>
-      <Column status={status} label={label} cards={cards} onOpen={onOpen} isOver={isOver} />
+      <Column
+        status={status}
+        label={label}
+        cards={cards}
+        onOpen={onOpen}
+        isOver={isOver}
+        isDraggingRef={isDraggingRef}
+      />
     </div>
   );
 }
