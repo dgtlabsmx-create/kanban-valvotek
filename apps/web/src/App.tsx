@@ -172,7 +172,7 @@ export default function App() {
       setCards((prev) =>
         prev.map((cardItem) => (cardItem.id === updated.id ? updated : cardItem))
       );
-      setSelectedCard(updated);
+      setSelectedCard(null);
     } catch (error) {
       setSaveError("Error saving card.");
     } finally {
