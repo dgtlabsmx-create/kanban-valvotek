@@ -104,7 +104,6 @@ const processMessage = async (client: ImapFlow, uid: number, mailbox: string) =>
   });
 
   if (!filterResult.passed) {
-    console.log(`[imap] ignored uid=${uid} score=${filterResult.score} reason=${filterResult.reasons.join(",")}`);
     await prisma.emailProcessed.create({
       data: {
         messageId: messageId || null,
@@ -154,6 +153,7 @@ export const syncImapOnce = async (): Promise<SyncResult> => {
     host: config.host,
     port: config.port,
     secure: config.secure,
+    logger: false,
     auth: {
       user: config.user,
       pass: config.pass
