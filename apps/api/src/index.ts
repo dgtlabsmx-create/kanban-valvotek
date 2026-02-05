@@ -1,6 +1,7 @@
 import express from "express";
 import dotenv from "dotenv";
 import { prisma } from "./prisma";
+import { startImapWorker, syncImapOnce } from "./email/imapWorker";
 
 dotenv.config();
 
@@ -215,6 +216,12 @@ app.post("/cards/:id/comments", async (req, res) => {
   res.status(201).json(comment);
 });
 
+app.post("/sync/email", async (_req, res) => {
+  const result = await syncImapOnce();
+  res.json(result);
+});
+
 app.listen(port, () => {
   console.log(`API listening on http://localhost:${port}`);
+  startImapWorker();
 });

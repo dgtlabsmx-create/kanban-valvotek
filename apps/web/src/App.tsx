@@ -357,6 +357,17 @@ export default function App() {
     }
   };
 
+  const syncEmails = async () => {
+    try {
+      const res = await fetch(`${apiUrl}/sync/email`, { method: "POST" });
+      const data = (await res.json()) as { processed: number; ignored: number; errors: number };
+      setCardsError(`Sync: processed ${data.processed}, ignored ${data.ignored}`);
+      await loadCards();
+    } catch (error) {
+      setCardsError("Error syncing emails.");
+    }
+  };
+
   const cardsByStatus = useMemo(() => buildStatusBuckets(cards), [cards]);
 
   const activeCard = activeId ? cards.find((card) => card.id === activeId) : null;
@@ -453,6 +464,9 @@ export default function App() {
         <p>Internal MVP for lead intake + Kanban visibility.</p>
         <button onClick={checkApi} disabled={status === "loading"}>
           {status === "loading" ? "Checking..." : "Check API"}
+        </button>
+        <button onClick={syncEmails} style={{ marginLeft: 12 }}>
+          Sync RFQ Emails
         </button>
         <button onClick={createSampleCard} style={{ marginLeft: 12 }}>
           Create sample card
