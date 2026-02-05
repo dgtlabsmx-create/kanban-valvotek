@@ -39,3 +39,10 @@ model EmailProcessed {
   mailbox     String
   fingerprint String?  @unique
 }
+
+model MailboxState {
+  id         String   @id @default(cuid())
+  mailboxKey String   @unique
+  lastUid    Int      @default(0)
+  updatedAt  DateTime @updatedAt
+}

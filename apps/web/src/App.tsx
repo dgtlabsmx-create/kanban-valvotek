@@ -201,7 +201,14 @@ export default function App() {
   const [commentError, setCommentError] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const isDraggingRef = useRef<boolean>(false);
+  const syncInFlightRef = useRef<boolean>(false);
+  const [lastFetchAt, setLastFetchAt] = useState<string | null>(null);
   const apiUrl = import.meta.env.VITE_API_URL || DEFAULT_API_URL;
+
+  const autoRefreshEnabled =
+    String(import.meta.env.VITE_AUTO_REFRESH ?? "true") === "true";
+  const refreshIntervalMs =
+    Number(import.meta.env.VITE_REFRESH_INTERVAL_MS ?? "15000") || 15000;
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
@@ -214,6 +221,7 @@ export default function App() {
       const res = await fetch(`${apiUrl}/cards`);
       const data = (await res.json()) as Card[];
       setCards(normalizeOrder(data));
+      setLastFetchAt(new Date().toISOString());
     } catch (error) {
       setCardsError("Error loading cards.");
     } finally {
@@ -357,14 +365,35 @@ export default function App() {
     }
   };
 
-  const syncEmails = async () => {
+  const runSyncFlow = async () => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     try {
       const res = await fetch(`${apiUrl}/sync/email`, { method: "POST" });
-      const data = (await res.json()) as { processed: number; ignored: number; errors: number };
+      const data = (await res.json()) as {
+        processed: number;
+        ignored: number;
+        errors: number;
+      };
       setCardsError(`Sync: processed ${data.processed}, ignored ${data.ignored}`);
-      await loadCards();
+      const since = lastFetchAt ?? new Date(0).toISOString();
+      const nowIso = new Date().toISOString();
+      const cardsRes = await fetch(
+        `${apiUrl}/cards?since=${encodeURIComponent(since)}`
+      );
+      const newCards = (await cardsRes.json()) as Card[];
+      if (newCards.length > 0) {
+        setCards((prev) => {
+          const map = new Map(prev.map((card) => [card.id, card]));
+          newCards.forEach((card) => map.set(card.id, card));
+          return normalizeOrder(Array.from(map.values()));
+        });
+      }
+      setLastFetchAt(nowIso);
     } catch (error) {
       setCardsError("Error syncing emails.");
+    } finally {
+      syncInFlightRef.current = false;
     }
   };
 
@@ -457,6 +486,14 @@ export default function App() {
     loadCards();
   }, []);
 
+  useEffect(() => {
+    if (!autoRefreshEnabled) return;
+    const interval = setInterval(() => {
+      runSyncFlow();
+    }, refreshIntervalMs);
+    return () => clearInterval(interval);
+  }, [autoRefreshEnabled, refreshIntervalMs, lastFetchAt]);
+
   return (
     <div className="page">
       <main className="card">
@@ -465,7 +502,7 @@ export default function App() {
         <button onClick={checkApi} disabled={status === "loading"}>
           {status === "loading" ? "Checking..." : "Check API"}
         </button>
-        <button onClick={syncEmails} style={{ marginLeft: 12 }}>
+        <button onClick={runSyncFlow} style={{ marginLeft: 12 }}>
           Sync RFQ Emails
         </button>
         <button onClick={createSampleCard} style={{ marginLeft: 12 }}>

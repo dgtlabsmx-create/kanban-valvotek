@@ -15,6 +15,11 @@
 - Web: http://localhost:5173
 - API: http://localhost:3001
 
+## Auto Refresh (Web)
+
+- `VITE_AUTO_REFRESH=true|false`
+- `VITE_REFRESH_INTERVAL_MS=15000`
+
 ## Prisma Studio
 
 - `npm run db:studio --workspace apps/api`

@@ -8,6 +8,9 @@ type SyncResult = {
   processed: number;
   ignored: number;
   errors: number;
+  lastUidBefore: number;
+  lastUidAfter: number;
+  fetched: number;
 };
 
 type ImapConfig = {
@@ -20,9 +23,7 @@ type ImapConfig = {
   pollSeconds: number;
 };
 
-let pollTimer: NodeJS.Timeout | null = null;
 let isSyncing = false;
-let lastUid: number | null = null;
 
 const getImapConfig = (): ImapConfig | null => {
   const host = process.env.IMAP_HOST ?? "";
@@ -142,13 +143,35 @@ export const syncImapOnce = async (): Promise<SyncResult> => {
   const config = getImapConfig();
   if (!config) {
     console.warn("[imap] missing config, skipping sync");
-    return { processed: 0, ignored: 0, errors: 1 };
+    return {
+      processed: 0,
+      ignored: 0,
+      errors: 1,
+      lastUidBefore: 0,
+      lastUidAfter: 0,
+      fetched: 0
+    };
   }
+
+  const mailboxKey = `${config.user}|${config.mailbox}`;
+  const mailboxState = await prisma.mailboxState.findUnique({
+    where: { mailboxKey }
+  });
+  const lastUidBefore = mailboxState?.lastUid ?? 0;
+
   if (isSyncing) {
-    return { processed: 0, ignored: 0, errors: 0 };
+    return {
+      processed: 0,
+      ignored: 0,
+      errors: 0,
+      lastUidBefore,
+      lastUidAfter: lastUidBefore,
+      fetched: 0
+    };
   }
 
   isSyncing = true;
+  console.log(`[imap] Sync start: lastUid=${lastUidBefore}`);
   const client = new ImapFlow({
     host: config.host,
     port: config.port,
@@ -163,24 +186,38 @@ export const syncImapOnce = async (): Promise<SyncResult> => {
   let processed = 0;
   let ignored = 0;
   let errors = 0;
+  let fetched = 0;
+  let lastUidAfter = lastUidBefore;
 
   try {
     await client.connect();
     await client.mailboxOpen(config.mailbox);
-    const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    const searchQuery = lastUid ? { uid: `${lastUid + 1}:*` } : { since };
+    const searchQuery = { uid: `${lastUidBefore + 1}:*` };
     const uids = await client.search(searchQuery);
-    for (const uid of uids) {
+    const sortedUids = [...uids].sort((a, b) => a - b);
+    fetched = sortedUids.length;
+    if (fetched > 0) {
+      console.log(
+        `[imap] Fetched ${fetched} emails (UID ${sortedUids[0]}..${
+          sortedUids[sortedUids.length - 1]
+        })`
+      );
+    } else {
+      console.log("[imap] Fetched 0 emails");
+    }
+
+    for (const uid of sortedUids) {
       try {
         const result = await processMessage(client, uid, config.mailbox);
         if (result.processed) processed += 1;
         if (result.ignored) ignored += 1;
-        lastUid = Math.max(lastUid ?? 0, uid);
+        lastUidAfter = Math.max(lastUidAfter, uid);
       } catch (error) {
         errors += 1;
         console.error("[imap] error processing uid", uid, error);
       }
     }
+    console.log(`[imap] Processed ${processed}, ignored ${ignored}`);
   } catch (error) {
     errors += 1;
     console.error("[imap] sync error", error);
@@ -193,23 +230,22 @@ export const syncImapOnce = async (): Promise<SyncResult> => {
     }
   }
 
-  return { processed, ignored, errors };
+  if (lastUidAfter !== lastUidBefore) {
+    await prisma.mailboxState.upsert({
+      where: { mailboxKey },
+      update: { lastUid: lastUidAfter },
+      create: { mailboxKey, lastUid: lastUidAfter }
+    });
+  } else if (!mailboxState) {
+    await prisma.mailboxState.create({
+      data: { mailboxKey, lastUid: lastUidBefore }
+    });
+  }
+
+  console.log(`[imap] Sync end: lastUid=${lastUidAfter}`);
+  return { processed, ignored, errors, lastUidBefore, lastUidAfter, fetched };
 };
 
 export const startImapWorker = () => {
-  const config = getImapConfig();
-  if (!config) {
-    console.warn("[imap] config missing, worker not started");
-    return;
-  }
-  if (pollTimer) {
-    return;
-  }
-
-  const poll = async () => {
-    await syncImapOnce();
-  };
-
-  poll();
-  pollTimer = setInterval(poll, config.pollSeconds * 1000);
+  console.warn("[imap] startImapWorker disabled; use POST /sync/email");
 };

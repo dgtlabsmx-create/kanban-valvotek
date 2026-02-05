@@ -1,7 +1,7 @@
 import express from "express";
 import dotenv from "dotenv";
 import { prisma } from "./prisma";
-import { startImapWorker, syncImapOnce } from "./email/imapWorker";
+import { syncImapOnce } from "./email/imapWorker";
 
 dotenv.config();
 
@@ -50,8 +50,20 @@ const normalizeText = (value: unknown, maxLength: number) => {
   return trimmed;
 };
 
-app.get("/cards", async (_req, res) => {
+app.get("/cards", async (req, res) => {
+  const since = req.query.since as string | undefined;
+  let createdAtFilter: Date | null = null;
+  if (since) {
+    const parsed = new Date(since);
+    if (Number.isNaN(parsed.getTime())) {
+      res.status(400).json({ error: "Invalid since" });
+      return;
+    }
+    createdAtFilter = parsed;
+  }
+
   const cards = await prisma.card.findMany({
+    where: createdAtFilter ? { createdAt: { gt: createdAtFilter } } : undefined,
     orderBy: { receivedAt: "desc" }
   });
   res.json(cards);
@@ -223,5 +235,4 @@ app.post("/sync/email", async (_req, res) => {
 
 app.listen(port, () => {
   console.log(`API listening on http://localhost:${port}`);
-  startImapWorker();
 });
