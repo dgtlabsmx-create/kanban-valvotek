@@ -1,4 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  closestCenter,
+  useDroppable,
+  useSensor,
+  useSensors
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  useSortable,
+  verticalListSortingStrategy
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 
 type HealthResponse = {
   ok: boolean;
@@ -36,6 +52,130 @@ const statusColumns = [
 
 const DEFAULT_API_URL = "http://localhost:3001";
 
+type StatusKey = (typeof statusColumns)[number]["key"];
+
+const normalizeOrder = (cards: Card[]) =>
+  statusColumns.flatMap((column) =>
+    cards.filter((card) => card.status === column.key)
+  );
+
+const buildStatusBuckets = (cards: Card[]) => {
+  const buckets: Record<StatusKey, Card[]> = {
+    NEW: [],
+    CONTACTED: [],
+    NEGOTIATION: [],
+    WON: [],
+    LOST: []
+  };
+  cards.forEach((card) => {
+    buckets[card.status].push(card);
+  });
+  return buckets;
+};
+
+const formatDate = (value: string | null) => {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  return parsed.toLocaleString();
+};
+
+const calcDaysNoFollowUp = (card: Card) => {
+  const base = card.lastContactAt ?? card.receivedAt;
+  const parsed = new Date(base);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  const diffMs = Date.now() - parsed.getTime();
+  const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+  return `${days} day${days === 1 ? "" : "s"}`;
+};
+
+type SortableCardProps = {
+  card: Card;
+  onOpen: (card: Card) => void;
+};
+
+function SortableCard({ card, onOpen }: SortableCardProps) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging
+  } = useSortable({ id: card.id });
+
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : 1
+  };
+
+  return (
+    <button
+      ref={setNodeRef}
+      style={style}
+      className="kanban-card"
+      type="button"
+      onClick={() => onOpen(card)}
+    >
+      <div className="card-header">
+        <div className="card-subject">{card.subject}</div>
+        <span
+          className="drag-handle"
+          onClick={(event) => event.stopPropagation()}
+          {...attributes}
+          {...listeners}
+        >
+          ::
+        </span>
+      </div>
+      <div className="card-meta">
+        <span>{card.senderName}</span>
+        <span>{card.senderEmail}</span>
+      </div>
+      <div className="card-meta">
+        <span>Received: {formatDate(card.receivedAt)}</span>
+        <span>Priority: {card.priority}</span>
+      </div>
+      <div className="card-meta">
+        <span>Assigned: {card.assignedAgent ?? "—"}</span>
+        <span>Last contact: {formatDate(card.lastContactAt)}</span>
+      </div>
+      <div className="card-meta">
+        <span>Days no follow up: {calcDaysNoFollowUp(card)}</span>
+      </div>
+    </button>
+  );
+}
+
+type ColumnProps = {
+  status: StatusKey;
+  label: string;
+  cards: Card[];
+  onOpen: (card: Card) => void;
+  isOver: boolean;
+};
+
+function Column({ status, label, cards, onOpen, isOver }: ColumnProps) {
+  return (
+    <div className={`kanban-column${isOver ? " is-over" : ""}`}>
+      <div className="kanban-header">
+        <span className="kanban-title">{status}</span>
+        <span className="kanban-subtitle">{label}</span>
+        <span className="kanban-count">{cards.length}</span>
+      </div>
+      <SortableContext items={cards.map((card) => card.id)} strategy={verticalListSortingStrategy}>
+        <div className="kanban-cards">
+          {cards.length === 0 && <div className="kanban-empty">Sin cards</div>}
+          {cards.map((card) => (
+            <SortableCard key={card.id} card={card} onOpen={onOpen} />
+          ))}
+        </div>
+      </SortableContext>
+    </div>
+  );
+}
+
 export default function App() {
   const [status, setStatus] = useState<string>("idle");
   const [result, setResult] = useState<HealthResponse | null>(null);
@@ -55,7 +195,10 @@ export default function App() {
   const [newComment, setNewComment] = useState<string>("");
   const [commentSaving, setCommentSaving] = useState<boolean>(false);
   const [commentError, setCommentError] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
   const apiUrl = import.meta.env.VITE_API_URL || DEFAULT_API_URL;
+
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   const loadCards = async () => {
     setCardsLoading(true);
@@ -63,7 +206,7 @@ export default function App() {
     try {
       const res = await fetch(`${apiUrl}/cards`);
       const data = (await res.json()) as Card[];
-      setCards(data);
+      setCards(normalizeOrder(data));
     } catch (error) {
       setCardsError("Error loading cards.");
     } finally {
@@ -207,39 +350,90 @@ export default function App() {
     }
   };
 
+  const cardsByStatus = useMemo(() => buildStatusBuckets(cards), [cards]);
+
+  const activeCard = activeId ? cards.find((card) => card.id === activeId) : null;
+
+  const handleDragEnd = async (event: {
+    active: { id: string };
+    over: { id: string } | null;
+  }) => {
+    const activeCardId = event.active.id;
+    const overId = event.over?.id;
+    setActiveId(null);
+
+    if (!overId) return;
+    if (activeCardId === overId) return;
+
+    const current = cards.find((card) => card.id === activeCardId);
+    if (!current) return;
+
+    const overCard = cards.find((card) => card.id === overId);
+    const targetStatus: StatusKey | null = overCard
+      ? overCard.status
+      : typeof overId === "string" && overId.startsWith("column:")
+        ? (overId.replace("column:", "") as StatusKey)
+        : null;
+
+    if (!targetStatus) return;
+
+    if (current.status === targetStatus && overCard) {
+      const statusCards = cards.filter((card) => card.status === current.status);
+      const oldIndex = statusCards.findIndex((card) => card.id === current.id);
+      const newIndex = statusCards.findIndex((card) => card.id === overCard.id);
+      if (oldIndex !== -1 && newIndex !== -1) {
+        const reordered = arrayMove(statusCards, oldIndex, newIndex);
+        const nextCards = normalizeOrder([
+          ...cards.filter((card) => card.status !== current.status),
+          ...reordered
+        ]);
+        setCards(nextCards);
+      }
+      return;
+    }
+
+    const previousCards = cards;
+    const buckets = buildStatusBuckets(cards);
+    const fromList = buckets[current.status].filter((card) => card.id !== current.id);
+    buckets[current.status] = fromList;
+    const targetList = buckets[targetStatus];
+    const insertIndex = overCard
+      ? targetList.findIndex((card) => card.id === overCard.id)
+      : -1;
+    const movedCard = { ...current, status: targetStatus };
+    if (insertIndex === -1) {
+      targetList.push(movedCard);
+    } else {
+      targetList.splice(insertIndex, 0, movedCard);
+    }
+    buckets[targetStatus] = targetList;
+    const optimistic = normalizeOrder(
+      statusColumns.flatMap((column) => buckets[column.key])
+    );
+    setCards(optimistic);
+
+    try {
+      const res = await fetch(`${apiUrl}/cards/${current.id}/move`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: targetStatus })
+      });
+      if (!res.ok) {
+        throw new Error("Failed to move");
+      }
+      const updated = (await res.json()) as Card;
+      setCards((prev) =>
+        prev.map((cardItem) => (cardItem.id === updated.id ? updated : cardItem))
+      );
+    } catch (error) {
+      setCards(previousCards);
+      setCardsError("Error moving card.");
+    }
+  };
+
   useEffect(() => {
     loadCards();
   }, []);
-
-  const formatDate = (value: string | null) => {
-    if (!value) return "—";
-    const parsed = new Date(value);
-    if (Number.isNaN(parsed.getTime())) return "—";
-    return parsed.toLocaleString();
-  };
-
-  const calcDaysNoFollowUp = (card: Card) => {
-    const base = card.lastContactAt ?? card.receivedAt;
-    const parsed = new Date(base);
-    if (Number.isNaN(parsed.getTime())) return "—";
-    const diffMs = Date.now() - parsed.getTime();
-    const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-    return `${days} day${days === 1 ? "" : "s"}`;
-  };
-
-  const cardsByStatus = statusColumns.reduce<Record<Card["status"], Card[]>>(
-    (acc, column) => {
-      acc[column.key] = cards.filter((card) => card.status === column.key);
-      return acc;
-    },
-    {
-      NEW: [],
-      CONTACTED: [],
-      NEGOTIATION: [],
-      WON: [],
-      LOST: []
-    }
-  );
 
   return (
     <div className="page">
@@ -274,53 +468,36 @@ export default function App() {
             <div>No cards yet.</div>
           )}
           {!cardsLoading && cards.length > 0 && (
-            <div className="kanban">
-              {statusColumns.map((column) => (
-                <div key={column.key} className="kanban-column">
-                  <div className="kanban-header">
-                    <span className="kanban-title">{column.key}</span>
-                    <span className="kanban-subtitle">{column.label}</span>
-                    <span className="kanban-count">
-                      {cardsByStatus[column.key].length}
-                    </span>
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragStart={(event) => setActiveId(String(event.active.id))}
+              onDragCancel={() => setActiveId(null)}
+              onDragEnd={handleDragEnd}
+            >
+              <div className="kanban">
+                {statusColumns.map((column) => (
+                  <DroppableColumn
+                    key={column.key}
+                    status={column.key}
+                    label={column.label}
+                    cards={cardsByStatus[column.key]}
+                    onOpen={openCard}
+                  />
+                ))}
+              </div>
+              <DragOverlay>
+                {activeCard ? (
+                  <div className="kanban-card overlay-card">
+                    <div className="card-subject">{activeCard.subject}</div>
+                    <div className="card-meta">
+                      <span>{activeCard.senderName}</span>
+                      <span>{activeCard.senderEmail}</span>
+                    </div>
                   </div>
-                  <div className="kanban-cards">
-                    {cardsByStatus[column.key].length === 0 && (
-                      <div className="kanban-empty">Sin cards</div>
-                    )}
-                    {cardsByStatus[column.key].map((card) => (
-                      <button
-                        key={card.id}
-                        className="kanban-card"
-                        type="button"
-                        onClick={() => openCard(card)}
-                      >
-                        <div className="card-subject">{card.subject}</div>
-                        <div className="card-meta">
-                          <span>{card.senderName}</span>
-                          <span>{card.senderEmail}</span>
-                        </div>
-                        <div className="card-meta">
-                          <span>Received: {formatDate(card.receivedAt)}</span>
-                          <span>Priority: {card.priority}</span>
-                        </div>
-                        <div className="card-meta">
-                          <span>Assigned: {card.assignedAgent ?? "—"}</span>
-                          <span>
-                            Last contact: {formatDate(card.lastContactAt)}
-                          </span>
-                        </div>
-                        <div className="card-meta">
-                          <span>
-                            Days no follow up: {calcDaysNoFollowUp(card)}
-                          </span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
+                ) : null}
+              </DragOverlay>
+            </DndContext>
           )}
         </section>
       </main>
@@ -442,6 +619,26 @@ export default function App() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+type DroppableColumnProps = {
+  status: StatusKey;
+  label: string;
+  cards: Card[];
+  onOpen: (card: Card) => void;
+};
+
+function DroppableColumn({ status, label, cards, onOpen }: DroppableColumnProps) {
+  const { setNodeRef, isOver } = useDroppable({
+    id: `column:${status}`,
+    data: { type: "column", status }
+  });
+
+  return (
+    <div ref={setNodeRef}>
+      <Column status={status} label={label} cards={cards} onOpen={onOpen} isOver={isOver} />
     </div>
   );
 }
