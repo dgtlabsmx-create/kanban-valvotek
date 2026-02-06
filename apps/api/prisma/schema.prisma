@@ -12,6 +12,7 @@ model Card {
   subject       String
   senderName    String
   senderEmail   String
+  body          String?
   receivedAt    DateTime
   /// SQLite doesn't support enums; enforce values in the API for now.
   status        String   @default("NEW")

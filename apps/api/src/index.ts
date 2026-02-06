@@ -81,7 +81,7 @@ app.delete("/cards", async (_req, res) => {
 });
 
 app.post("/cards", async (req, res) => {
-  const { subject, senderName, senderEmail, receivedAt, source } = req.body ?? {};
+  const { subject, senderName, senderEmail, receivedAt, source, body } = req.body ?? {};
 
   if (
     typeof subject !== "string" ||
@@ -112,6 +112,7 @@ app.post("/cards", async (req, res) => {
       subject,
       senderName,
       senderEmail,
+      body: typeof body === "string" && body.trim() ? body.trim() : null,
       receivedAt: receivedAtValue,
       source: sourceValue
     }

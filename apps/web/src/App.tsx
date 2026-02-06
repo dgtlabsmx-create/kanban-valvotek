@@ -25,6 +25,7 @@ type Card = {
   subject: string;
   senderName: string;
   senderEmail: string;
+  body?: string | null;
   receivedAt: string;
   status: "NEW" | "CONTACTED" | "NEGOTIATION" | "WON" | "LOST";
   priority: "LOW" | "MEDIUM" | "HIGH";
@@ -838,6 +839,13 @@ export default function App() {
                   Received at
                   <span>{formatDate(selectedCard.receivedAt)}</span>
                 </div>
+              </div>
+
+              <div className="email-body">
+                <div className="email-body-title">Email body</div>
+                <pre className="email-body-content">
+                  {selectedCard.body || "No email body available."}
+                </pre>
               </div>
 
               {saveError && <div className="error">{saveError}</div>}

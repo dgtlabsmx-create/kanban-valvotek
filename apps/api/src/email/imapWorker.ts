@@ -216,6 +216,7 @@ const processMessage = async (
       subject,
       senderName,
       senderEmail,
+      body: text || null,
       receivedAt,
       status: "NEW",
       source: "EMAIL"
