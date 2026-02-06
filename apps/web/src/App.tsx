@@ -3,7 +3,7 @@ import {
   DndContext,
   DragOverlay,
   PointerSensor,
-  closestCenter,
+  closestCorners,
   useDroppable,
   useSensor,
   useSensors
@@ -730,7 +730,7 @@ export default function App() {
           {!cardsLoading && cards.length > 0 && (
             <DndContext
               sensors={sensors}
-              collisionDetection={closestCenter}
+              collisionDetection={closestCorners}
               onDragStart={(event) => {
                 isDraggingRef.current = true;
                 setActiveId(String(event.active.id));

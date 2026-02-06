@@ -74,6 +74,7 @@ button:disabled {
   grid-template-columns: repeat(5, minmax(220px, 1fr));
   gap: 16px;
   margin-top: 16px;
+  align-items: start;
 }
 
 .kanban-column {
@@ -82,6 +83,8 @@ button:disabled {
   padding: 12px;
   min-height: 200px;
   transition: box-shadow 0.2s ease, transform 0.2s ease;
+  display: flex;
+  flex-direction: column;
 }
 
 .kanban-column.is-over {
@@ -118,8 +121,10 @@ button:disabled {
 }
 
 .kanban-cards {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
+  min-height: 40px;
 }
 
 .kanban-card {
@@ -131,6 +136,8 @@ button:disabled {
   box-shadow: 0 6px 12px rgba(15, 23, 42, 0.08);
   cursor: pointer;
   font: inherit;
+  width: 100%;
+  touch-action: none;
 }
 
 .card-header {
