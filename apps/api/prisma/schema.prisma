@@ -32,14 +32,6 @@ model Comment {
   card      Card     @relation(fields: [cardId], references: [id], onDelete: Cascade)
 }
 
-model EmailProcessed {
-  id          String   @id @default(cuid())
-  messageId   String?  @unique
-  processedAt DateTime @default(now())
-  mailbox     String
-  fingerprint String?  @unique
-}
-
 model MailboxState {
   id          String   @id @default(cuid())
   mailboxKey  String   @unique

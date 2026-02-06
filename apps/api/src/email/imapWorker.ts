@@ -1,6 +1,5 @@
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
-import crypto from "crypto";
 import { prisma } from "../prisma";
 import { rfqFilter } from "./rfqFilter";
 
@@ -22,6 +21,18 @@ type WindowSyncResult = {
 };
 
 const TIME_ZONE = "America/Monterrey";
+
+const formatLocalDate = (value: Date) =>
+  new Intl.DateTimeFormat("es-MX", {
+    timeZone: TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  }).format(value);
 
 type ImapConfig = {
   host: string;
@@ -52,15 +63,6 @@ export const getImapConfig = (): ImapConfig | null => {
 export const getMailboxKey = (config: ImapConfig) =>
   `${config.user.toLowerCase()}|${config.mailbox}`;
 
-const buildFingerprint = (input: {
-  subject: string;
-  senderEmail: string;
-  receivedAt: Date;
-  attachmentCount: number;
-}) => {
-  const raw = `${input.subject.trim().toLowerCase()}|${input.senderEmail.toLowerCase()}|${input.receivedAt.toISOString()}|${input.attachmentCount}`;
-  return crypto.createHash("sha256").update(raw).digest("hex");
-};
 
 const getTimeZoneOffsetMinutes = (date: Date, timeZone: string) => {
   const dtf = new Intl.DateTimeFormat("en-US", {
@@ -128,6 +130,32 @@ const addDays = (value: Date, days: number) => {
   return date;
 };
 
+const startOfDayInTimeZone = (value: Date, timeZone: string) => {
+  const dtf = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  });
+  const parts = dtf.formatToParts(value);
+  const map: Record<string, string> = {};
+  for (const part of parts) {
+    if (part.type !== "literal") map[part.type] = part.value;
+  }
+  const utcBase = new Date(
+    Date.UTC(
+      Number(map.year),
+      Number(map.month) - 1,
+      Number(map.day),
+      0,
+      0,
+      0
+    )
+  );
+  const offsetMinutes = getTimeZoneOffsetMinutes(utcBase, timeZone);
+  return new Date(utcBase.getTime() - offsetMinutes * 60 * 1000);
+};
+
 const markSeen = async (client: ImapFlow, uid: number) => {
   try {
     await client.messageFlagsAdd(uid, ["\\Seen"], { uid: true });
@@ -165,33 +193,6 @@ const processMessage = async (
   const attachments = parsed.attachments ?? [];
   const uid = message.uid;
 
-  const messageId = parsed.messageId ?? "";
-  const attachmentCount = attachments.length;
-
-  if (messageId) {
-    const existing = await prisma.emailProcessed.findUnique({
-      where: { messageId }
-    });
-    if (existing) {
-      await markSeen(client, uid);
-      return { processed: false, ignored: true };
-    }
-  }
-
-  const fingerprint = messageId
-    ? null
-    : buildFingerprint({ subject, senderEmail, receivedAt, attachmentCount });
-
-  if (fingerprint) {
-    const existing = await prisma.emailProcessed.findUnique({
-      where: { fingerprint }
-    });
-    if (existing) {
-      await markSeen(client, uid);
-      return { processed: false, ignored: true };
-    }
-  }
-
   const filterResult = rfqFilter({
     subject,
     body: text,
@@ -200,12 +201,11 @@ const processMessage = async (
   });
 
   if (!filterResult.passed) {
-    await prisma.emailProcessed.create({
-      data: {
-        messageId: messageId || null,
-        fingerprint: fingerprint || null,
-        mailbox
-      }
+    console.log("[imap] ignored", {
+      subject,
+      from: senderEmail,
+      score: filterResult.score,
+      reasons: filterResult.reasons
     });
     await markSeen(client, uid);
     return { processed: false, ignored: true };
@@ -221,14 +221,7 @@ const processMessage = async (
       source: "EMAIL"
     }
   });
-
-  await prisma.emailProcessed.create({
-    data: {
-      messageId: messageId || null,
-      fingerprint: fingerprint || null,
-      mailbox
-    }
-  });
+  console.log("[imap] created card", { subject, from: senderEmail, receivedAt });
 
   await markSeen(client, uid);
   return { processed: true, ignored: false };
@@ -415,12 +408,30 @@ export const syncImapWindow = async (
   }
 
   isSyncing = true;
+  const IMAP_OP_TIMEOUT_MS = 20000;
+  const IMAP_SOCKET_TIMEOUT_MS = 300000;
+  const withTimeout = async <T>(promise: Promise<T>, label: string) => {
+    return await new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`sync_timeout:${label}`));
+      }, IMAP_OP_TIMEOUT_MS);
+      promise
+        .then((value) => {
+          clearTimeout(timer);
+          resolve(value);
+        })
+        .catch((error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+    });
+  };
   const client = new ImapFlow({
     host: config.host,
     port: config.port,
     secure: config.secure,
-    greetingTimeout: 16000,
-    socketTimeout: 60000,
+    greetingTimeout: 8000,
+    socketTimeout: IMAP_SOCKET_TIMEOUT_MS,
     logger: false,
     auth: {
       user: config.user,
@@ -433,13 +444,37 @@ export const syncImapWindow = async (
   let ignored = 0;
   let errors = 0;
   let fatalError = false;
+  let timedOut = false;
+  let connectionError: Error | null = null;
+
+  client.on("error", (error) => {
+    errors += 1;
+    connectionError = error;
+    console.error("[imap] connection error", error);
+    if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
+      fatalError = true;
+    }
+    if ((error as { code?: string })?.code === "ETIMEOUT") {
+      fatalError = true;
+      timedOut = true;
+    }
+  });
 
   try {
-    await client.connect();
-    await client.mailboxOpen(config.mailbox);
-    const since = startOfDay(from);
-    const before = startOfDay(addDays(to, 1));
-    const uids = await client.search({ since, before }, { uid: true });
+    console.log(
+      `[imap] Window sync start: ${formatLocalDate(from)} -> ${formatLocalDate(to)}`
+    );
+    await withTimeout(client.connect(), "connect");
+    await withTimeout(client.mailboxOpen(config.mailbox), "mailboxOpen");
+    const since = startOfDayInTimeZone(from, TIME_ZONE);
+    const before = startOfDayInTimeZone(addDays(to, 1), TIME_ZONE);
+    console.log(
+      `[imap] Window search: SINCE ${formatLocalDate(since)} BEFORE ${formatLocalDate(before)}`
+    );
+    const uids = await withTimeout(
+      client.search({ since, before }, { uid: true }),
+      "search"
+    );
     const uidList = Array.isArray(uids)
       ? uids
       : uids
@@ -449,21 +484,50 @@ export const syncImapWindow = async (
     fetched = uidList.length;
 
     if (uidList.length > 0) {
-      for await (const message of client.fetch(
-        uidList,
-        {
-          source: true,
-          envelope: true,
-          flags: true,
-          internalDate: true
-        },
-        { uid: true }
-      )) {
-        if (!message.uid || !message.internalDate) {
+      console.log(`[imap] Window fetched ${uidList.length} messages`);
+      for (const uid of uidList) {
+        if (fatalError) {
+          break;
+        }
+        let message: { uid?: number; source?: Buffer; internalDate?: Date } | null = null;
+        try {
+          message = await withTimeout(
+            client.fetchOne(
+              uid,
+              {
+                source: true,
+                envelope: true,
+                flags: true,
+                internalDate: true
+              },
+              { uid: true }
+            ),
+            "fetchOne"
+          );
+        } catch (error) {
+          errors += 1;
+          console.error("[imap] error fetching uid", uid, error);
+          if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
+            fatalError = true;
+            break;
+          }
+          if (error instanceof Error && error.message.startsWith("sync_timeout:")) {
+            fatalError = true;
+            timedOut = true;
+            break;
+          }
+          continue;
+        }
+        if (!message?.uid || !message.internalDate) {
+          console.log("[imap] skipped message without uid/internalDate");
           continue;
         }
         const internalDate = message.internalDate;
         if (!(internalDate > from && internalDate <= to)) {
+          console.log("[imap] skipped out of range", {
+            uid: message.uid,
+            internalDate: formatLocalDate(internalDate)
+          });
           continue;
         }
         try {
@@ -486,6 +550,10 @@ export const syncImapWindow = async (
     if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
       fatalError = true;
     }
+    if (error instanceof Error && error.message.startsWith("sync_timeout:")) {
+      fatalError = true;
+      timedOut = true;
+    }
   } finally {
     isSyncing = false;
     try {
@@ -503,6 +571,10 @@ export const syncImapWindow = async (
       update: { lastRefreshAt: to },
       create: { mailboxKey, lastRefreshAt: to }
     });
+  }
+
+  if (timedOut) {
+    throw new Error("sync_timeout");
   }
 
   return {

@@ -277,6 +277,10 @@ app.post("/sync/email/window", async (req, res) => {
         res.status(400).json({ error: "invalid_window" });
         return;
       }
+      if (error.message === "sync_timeout") {
+        res.status(504).json({ error: "sync_timeout" });
+        return;
+      }
       if (error.message === "sync_in_progress") {
         res.status(429).json({ error: "sync_in_progress" });
         return;

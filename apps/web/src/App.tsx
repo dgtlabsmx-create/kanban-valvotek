@@ -233,7 +233,8 @@ export default function App() {
     String(import.meta.env.VITE_AUTO_REFRESH ?? "true") === "true";
   const refreshIntervalMs =
     Number(import.meta.env.VITE_REFRESH_INTERVAL_MS ?? "15000") || 15000;
-  const syncMode = String(import.meta.env.VITE_SYNC_MODE ?? "auto");
+  const [syncMode, setSyncMode] = useState<"auto" | "manual">("manual");
+  const isAutoMode = syncMode === "auto";
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
@@ -445,26 +446,23 @@ export default function App() {
     }
   };
 
-  const syncWindow = async () => {
+  const syncWindow = async (payload?: { from: string; to: string }) => {
     if (!syncEnabled) {
       setWindowError("Sync deshabilitado (solo lectura).");
-      return;
+      return false;
     }
-    if (syncInFlightRef.current) return;
+    if (!isAutoMode && !payload) {
+      return false;
+    }
+    if (syncInFlightRef.current) return false;
     syncInFlightRef.current = true;
     setWindowSyncing(true);
     setWindowError(null);
     setWindowResult("");
     try {
-      const body =
-        syncMode === "auto"
-          ? undefined
-          : {
-              from: windowFrom.trim()
-                ? new Date(windowFrom.trim()).toISOString()
-                : null,
-              to: windowTo.trim() ? new Date(windowTo.trim()).toISOString() : null
-            };
+      const body = payload
+        ? payload
+        : undefined;
       const res = await fetchWithTimeout(
         `${apiUrl}/sync/email/window`,
         {
@@ -476,12 +474,12 @@ export default function App() {
       );
       if (res.status === 429) {
         setWindowResult("Sync en progreso...");
-        return;
+        return false;
       }
       if (!res.ok) {
         const errorBody = (await res.json()) as { error?: string };
         setWindowError(errorBody.error ?? "Error syncing emails.");
-        return;
+        return false;
       }
       const data = (await res.json()) as {
         from: string;
@@ -493,11 +491,44 @@ export default function App() {
       setWindowResult(
         `Window ${formatDate(data.from)} -> ${formatDate(data.to)} | fetched ${data.fetched} | +${data.processed} / ignored ${data.ignored}`
       );
+      return true;
     } catch (error) {
       setWindowError("Error syncing emails.");
+      return false;
     } finally {
       syncInFlightRef.current = false;
       setWindowSyncing(false);
+    }
+  };
+
+  const syncWindowManual = async () => {
+    if (!syncEnabled) {
+      setCardsError("Sync deshabilitado (solo lectura).");
+      return;
+    }
+    const fromValue = windowFrom.trim();
+    const toValue = windowTo.trim();
+    if (!fromValue || !toValue) {
+      setCardsError("Completa Desde (T1) y Hasta (T2).");
+      return;
+    }
+    const fromDate = new Date(fromValue);
+    const toDate = new Date(toValue);
+    if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+      setCardsError("Fechas invÃ¡lidas.");
+      return;
+    }
+    if (fromDate >= toDate) {
+      setCardsError("La fecha Desde (T1) debe ser menor que Hasta (T2).");
+      return;
+    }
+    setCardsError(null);
+    const ok = await syncWindow({
+      from: windowFrom.trim(),
+      to: windowTo.trim()
+    });
+    if (ok) {
+      await loadCards();
     }
   };
 
@@ -592,27 +623,31 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!autoRefreshEnabled || !syncEnabled ) return;
+    if (!autoRefreshEnabled || !syncEnabled || !isAutoMode) return;
     const interval = setInterval(() => {
-      if (syncMode === "auto") {
-        syncWindow();
-      } else {
-        runSyncFlow();
-      }
+      syncWindow();
     }, refreshIntervalMs);
     return () => clearInterval(interval);
-  }, [
-    autoRefreshEnabled,
-    refreshIntervalMs,
-    lastFetchAt,
-    syncEnabled,syncMode
-  ]);
+  }, [autoRefreshEnabled, refreshIntervalMs, lastFetchAt, syncEnabled, isAutoMode]);
 
   return (
     <div className="page">
       <main className="card">
         <h1>DGTLABS Kanban MVP</h1>
         <p>Internal MVP for lead intake + Kanban visibility.</p>
+        <label style={{ marginRight: 12 }}>
+          Modo sync
+          <select
+            value={syncMode}
+            onChange={(event) =>
+              setSyncMode(event.target.value === "manual" ? "manual" : "auto")
+            }
+            style={{ marginLeft: 8 }}
+          >
+            <option value="auto">Auto</option>
+            <option value="manual">Manual</option>
+          </select>
+        </label>
         <button onClick={checkApi} disabled={status === "loading"}>
           {status === "loading" ? "Checking..." : "Check API"}
         </button>
@@ -637,7 +672,7 @@ export default function App() {
         <button
           onClick={syncWindow}
           style={{ marginLeft: 12 }}
-          disabled={!syncEnabled || windowSyncing}
+          disabled={!syncEnabled || windowSyncing || !isAutoMode}
         >
           Sync emails (window)
         </button>
@@ -662,6 +697,30 @@ export default function App() {
         </div>
 
         <section className="cards">
+          <div className="window-panel">
+            <label className="window-field">
+              Desde (T1)
+              <input
+                type="datetime-local"
+                value={windowFrom}
+                onChange={(event) => setWindowFrom(event.target.value)}
+              />
+            </label>
+            <label className="window-field">
+              Hasta (T2)
+              <input
+                type="datetime-local"
+                value={windowTo}
+                onChange={(event) => setWindowTo(event.target.value)}
+              />
+            </label>
+            <button
+              onClick={syncWindowManual}
+              disabled={!syncEnabled || windowSyncing || isAutoMode}
+            >
+              {windowSyncing ? "Syncing..." : "Sync ventana"}
+            </button>
+          </div>
           <h2>Kanban</h2>
           {cardsLoading && <div>Loading cards...</div>}
           {cardsError && <div className="error">{cardsError}</div>}
