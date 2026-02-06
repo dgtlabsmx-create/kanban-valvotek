@@ -2,7 +2,6 @@ import express from "express";
 import dotenv from "dotenv";
 import { prisma } from "./prisma";
 import {
-  activateMailbox,
   getImapConfig,
   getMailboxKey,
   isSyncInProgress,
@@ -285,19 +284,6 @@ app.post("/sync/email/window", async (req, res) => {
     }
     res.status(500).json({ error: "sync_failed" });
   }
-});
-
-app.post("/email/activate", async (_req, res) => {
-  if (isSyncInProgress()) {
-    res.status(429).json({ error: "sync_in_progress" });
-    return;
-  }
-  const result = await activateMailbox();
-  if (!result.activated) {
-    res.status(400).json({ error: "not_configured" });
-    return;
-  }
-  res.json(result);
 });
 
 app.listen(port, () => {

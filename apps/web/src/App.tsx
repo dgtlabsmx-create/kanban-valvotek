@@ -220,8 +220,6 @@ export default function App() {
   const [lastFetchAt, setLastFetchAt] = useState<string | null>(null);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [syncStatus, setSyncStatus] = useState<string>("");
-  const [isActivated, setIsActivated] = useState<boolean>(false);
-  const [activationNotice, setActivationNotice] = useState<string | null>(null);
   const [windowFrom, setWindowFrom] = useState<string>("");
   const [windowTo, setWindowTo] = useState<string>("");
   const [windowResult, setWindowResult] = useState<string>("");
@@ -410,7 +408,6 @@ export default function App() {
         const errorBody = (await res.json()) as { error?: string };
         if (errorBody.error === "not_activated") {
           setSyncStatus("Sync requiere activacion.");
-          setActivationNotice("Activa la conexión para iniciar la sincronización.");
           return;
         }
       }
@@ -439,8 +436,6 @@ export default function App() {
         });
       }
       setLastFetchAt(nowIso);
-      setIsActivated(true);
-      setActivationNotice(null);
     } catch (error) {
       setCardsError("Error syncing emails.");
       setSyncStatus("Sync error");
@@ -498,8 +493,6 @@ export default function App() {
       setWindowResult(
         `Window ${formatDate(data.from)} -> ${formatDate(data.to)} | fetched ${data.fetched} | +${data.processed} / ignored ${data.ignored}`
       );
-      setIsActivated(true);
-      setActivationNotice(null);
     } catch (error) {
       setWindowError("Error syncing emails.");
     } finally {
@@ -508,19 +501,6 @@ export default function App() {
     }
   };
 
-  const activateMailbox = async () => {
-    try {
-      const res = await fetch(`${apiUrl}/email/activate`, { method: "POST" });
-      if (!res.ok) {
-        setActivationNotice("No se pudo activar la conexión.");
-        return;
-      }
-      setIsActivated(true);
-      setActivationNotice(null);
-    } catch (error) {
-      setActivationNotice("No se pudo activar la conexión.");
-    }
-  };
 
   const cardsByStatus = useMemo(() => buildStatusBuckets(cards), [cards]);
 
@@ -612,7 +592,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!autoRefreshEnabled || !syncEnabled || !isActivated) return;
+    if (!autoRefreshEnabled || !syncEnabled ) return;
     const interval = setInterval(() => {
       if (syncMode === "auto") {
         syncWindow();
@@ -625,9 +605,7 @@ export default function App() {
     autoRefreshEnabled,
     refreshIntervalMs,
     lastFetchAt,
-    syncEnabled,
-    isActivated,
-    syncMode
+    syncEnabled,syncMode
   ]);
 
   return (
@@ -637,13 +615,6 @@ export default function App() {
         <p>Internal MVP for lead intake + Kanban visibility.</p>
         <button onClick={checkApi} disabled={status === "loading"}>
           {status === "loading" ? "Checking..." : "Check API"}
-        </button>
-        <button
-          onClick={runSyncFlow}
-          style={{ marginLeft: 12 }}
-          disabled={!syncEnabled || syncing}
-        >
-          Sync RFQ Emails
         </button>
         {syncMode !== "auto" && (
           <>
@@ -670,9 +641,6 @@ export default function App() {
         >
           Sync emails (window)
         </button>
-        <button onClick={activateMailbox} style={{ marginLeft: 12 }}>
-          Activar conexión (sin historial)
-        </button>
         <button onClick={createSampleCard} style={{ marginLeft: 12 }}>
           Create sample card
         </button>
@@ -691,7 +659,6 @@ export default function App() {
           {syncStatus && <div className="muted">{syncStatus}</div>}
           {windowResult && <div className="muted">{windowResult}</div>}
           {windowError && <div className="error">{windowError}</div>}
-          {activationNotice && <div className="muted">{activationNotice}</div>}
         </div>
 
         <section className="cards">
@@ -888,3 +855,7 @@ function DroppableColumn({ status, label, cards, onOpen, isDraggingRef }: Droppa
     </div>
   );
 }
+
+
+
+
