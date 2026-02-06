@@ -5,6 +5,8 @@ const DEFAULT_ATTACHMENT_EXTS = ["pdf", "xlsx", "xls", "docx"];
 type FilterConfig = {
   subjectKeywords: string[];
   bodyKeywords: string[];
+  blockedSubjectKeywords: string[];
+  blockedBodyKeywords: string[];
   allowedDomains: string[];
   blockedDomains: string[];
   attachmentExts: string[];
@@ -44,6 +46,8 @@ const parseCsvOptional = (value: string | undefined) => {
 const getConfig = (): FilterConfig => ({
   subjectKeywords: parseCsv(process.env.RFQ_SUBJECT_KEYWORDS, DEFAULT_SUBJECT_KEYWORDS),
   bodyKeywords: parseCsv(process.env.RFQ_BODY_KEYWORDS, DEFAULT_BODY_KEYWORDS),
+  blockedSubjectKeywords: parseCsvOptional(process.env.RFQ_BLOCKED_SUBJECT_KEYWORDS),
+  blockedBodyKeywords: parseCsvOptional(process.env.RFQ_BLOCKED_BODY_KEYWORDS),
   allowedDomains: parseCsvOptional(process.env.RFQ_ALLOWED_FROM_DOMAINS),
   blockedDomains: parseCsvOptional(process.env.RFQ_BLOCKED_FROM_DOMAINS),
   attachmentExts: parseCsv(process.env.RFQ_ATTACHMENT_EXTS, DEFAULT_ATTACHMENT_EXTS),
@@ -63,6 +67,18 @@ export const rfqFilter = (input: RfqFilterInput): RfqFilterResult => {
   const subject = (input.subject ?? "").toLowerCase();
   const body = (input.body ?? "").toLowerCase();
   const fromDomain = extractDomain(input.fromEmail);
+
+  const blockedSubjectHit = config.blockedSubjectKeywords.some((kw) =>
+    subject.includes(kw)
+  );
+  if (blockedSubjectHit) {
+    return { passed: false, score: 0, reasons: ["blocked_subject_keyword"] };
+  }
+
+  const blockedBodyHit = config.blockedBodyKeywords.some((kw) => body.includes(kw));
+  if (blockedBodyHit) {
+    return { passed: false, score: 0, reasons: ["blocked_body_keyword"] };
+  }
 
   if (config.blockedDomains.includes(fromDomain)) {
     return { passed: false, score: 0, reasons: ["blocked_domain"] };

@@ -472,75 +472,87 @@ export const syncImapWindow = async (
     console.log(
       `[imap] Window search: SINCE ${formatLocalDate(since)} BEFORE ${formatLocalDate(before)}`
     );
-    const uids = await withTimeout(
-      client.search({ since, before }, { uid: true }),
-      "search"
-    );
-    const uidList = Array.isArray(uids)
-      ? uids
-      : uids
-        ? Array.from(uids as Iterable<number>)
-        : [];
-    uidList.sort((a, b) => a - b);
-    fetched = uidList.length;
 
-    if (uidList.length > 0) {
-      console.log(`[imap] Window fetched ${uidList.length} messages`);
-      for (const uid of uidList) {
-        if (fatalError) {
-          break;
-        }
-        let message: { uid?: number; source?: Buffer; internalDate?: Date } | null = null;
-        try {
-          message = await withTimeout(
-            client.fetchOne(
-              uid,
-              {
-                source: true,
-                envelope: true,
-                flags: true,
-                internalDate: true
-              },
-              { uid: true }
-            ),
-            "fetchOne"
-          );
-        } catch (error) {
-          errors += 1;
-          console.error("[imap] error fetching uid", uid, error);
-          if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
-            fatalError = true;
+    for (
+      let cursor = new Date(since);
+      cursor < before && !fatalError;
+      cursor = addDays(cursor, 1)
+    ) {
+      const daySince = cursor;
+      const dayBefore = addDays(cursor, 1);
+      console.log(
+        `[imap] Window day search: SINCE ${formatLocalDate(daySince)} BEFORE ${formatLocalDate(dayBefore)}`
+      );
+      const uids = await withTimeout(
+        client.search({ since: daySince, before: dayBefore }, { uid: true }),
+        "search"
+      );
+      const uidList = Array.isArray(uids)
+        ? uids
+        : uids
+          ? Array.from(uids as Iterable<number>)
+          : [];
+      uidList.sort((a, b) => a - b);
+      fetched += uidList.length;
+
+      if (uidList.length > 0) {
+        console.log(`[imap] Window fetched ${uidList.length} messages`);
+        for (const uid of uidList) {
+          if (fatalError) {
             break;
           }
-          if (error instanceof Error && error.message.startsWith("sync_timeout:")) {
-            fatalError = true;
-            timedOut = true;
-            break;
+          let message: { uid?: number; source?: Buffer; internalDate?: Date } | null = null;
+          try {
+            message = await withTimeout(
+              client.fetchOne(
+                uid,
+                {
+                  source: true,
+                  envelope: true,
+                  flags: true,
+                  internalDate: true
+                },
+                { uid: true }
+              ),
+              "fetchOne"
+            );
+          } catch (error) {
+            errors += 1;
+            console.error("[imap] error fetching uid", uid, error);
+            if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
+              fatalError = true;
+              break;
+            }
+            if (error instanceof Error && error.message.startsWith("sync_timeout:")) {
+              fatalError = true;
+              timedOut = true;
+              break;
+            }
+            continue;
           }
-          continue;
-        }
-        if (!message?.uid || !message.internalDate) {
-          console.log("[imap] skipped message without uid/internalDate");
-          continue;
-        }
-        const internalDate = message.internalDate;
-        if (!(internalDate > from && internalDate <= to)) {
-          console.log("[imap] skipped out of range", {
-            uid: message.uid,
-            internalDate: formatLocalDate(internalDate)
-          });
-          continue;
-        }
-        try {
-          const result = await processMessage(client, message, config.mailbox);
-          if (result.processed) processed += 1;
-          if (result.ignored) ignored += 1;
-        } catch (error) {
-          errors += 1;
-          console.error("[imap] error processing uid", message.uid, error);
-          if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
-            fatalError = true;
-            break;
+          if (!message?.uid || !message.internalDate) {
+            console.log("[imap] skipped message without uid/internalDate");
+            continue;
+          }
+          const internalDate = message.internalDate;
+          if (!(internalDate > from && internalDate <= to)) {
+            console.log("[imap] skipped out of range", {
+              uid: message.uid,
+              internalDate: formatLocalDate(internalDate)
+            });
+            continue;
+          }
+          try {
+            const result = await processMessage(client, message, config.mailbox);
+            if (result.processed) processed += 1;
+            if (result.ignored) ignored += 1;
+          } catch (error) {
+            errors += 1;
+            console.error("[imap] error processing uid", message.uid, error);
+            if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
+              fatalError = true;
+              break;
+            }
           }
         }
       }
