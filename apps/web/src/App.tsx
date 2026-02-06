@@ -15,6 +15,7 @@ import {
   verticalListSortingStrategy
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { type Lang, t } from "./i18n";
 
 type HealthResponse = {
   ok: boolean;
@@ -27,7 +28,7 @@ type Card = {
   senderEmail: string;
   body?: string | null;
   receivedAt: string;
-  status: "NEW" | "CONTACTED" | "NEGOTIATION" | "WON" | "LOST";
+  status: "NEW" | "CONTACTED" | "QUOTED" | "NEGOTIATION" | "WON" | "LOST";
   priority: "LOW" | "MEDIUM" | "HIGH";
   assignedAgent: string | null;
   lastContactAt: string | null;
@@ -43,23 +44,15 @@ type Comment = {
   createdAt: string;
 };
 
-const statusColumns = [
-  { key: "NEW", label: "Nuevo" },
-  { key: "CONTACTED", label: "Contactado" },
-  { key: "NEGOTIATION", label: "Negociacion" },
-  { key: "WON", label: "Ganado" },
-  { key: "LOST", label: "Perdido" }
-] as const;
+const statusKeys = ["NEW", "CONTACTED", "NEGOTIATION", "WON", "LOST"] as const;
 
 const DEFAULT_API_URL = "http://localhost:3001";
 const TIME_ZONE = "America/Monterrey";
 
-type StatusKey = (typeof statusColumns)[number]["key"];
+type StatusKey = (typeof statusKeys)[number];
 
 const normalizeOrder = (cards: Card[]) =>
-  statusColumns.flatMap((column) =>
-    cards.filter((card) => card.status === column.key)
-  );
+  statusKeys.flatMap((key) => cards.filter((card) => card.status === key));
 
 const buildStatusBuckets = (cards: Card[]) => {
   const buckets: Record<StatusKey, Card[]> = {
@@ -70,25 +63,39 @@ const buildStatusBuckets = (cards: Card[]) => {
     LOST: []
   };
   cards.forEach((card) => {
+    if (card.status === "QUOTED") {
+      buckets.CONTACTED.push(card);
+      return;
+    }
     buckets[card.status].push(card);
   });
   return buckets;
 };
 
-const formatDate = (value: string | null) => {
+const formatDate = (value: string | null, lang: Lang) => {
   if (!value) return "-";
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return "-";
-  return parsed.toLocaleString("es-MX", { timeZone: TIME_ZONE });
+  const locale = lang === "es" ? "es-MX" : "en-US";
+  return parsed.toLocaleString(locale, { timeZone: TIME_ZONE });
 };
 
-const calcDaysNoFollowUp = (card: Card) => {
+const formatDaysNoFollowUp = (lang: Lang, card: Card) => {
   const base = card.lastContactAt ?? card.receivedAt;
   const parsed = new Date(base);
   if (Number.isNaN(parsed.getTime())) return "-";
   const diffMs = Date.now() - parsed.getTime();
   const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+  if (lang === "es") {
+    return `${days} dia${days === 1 ? "" : "s"}`;
+  }
   return `${days} day${days === 1 ? "" : "s"}`;
+};
+
+const formatPriority = (lang: Lang, value: Card["priority"]) => {
+  if (value === "LOW") return t(lang, "priority_low");
+  if (value === "HIGH") return t(lang, "priority_high");
+  return t(lang, "priority_medium");
 };
 
 const fetchWithTimeout = async (
@@ -109,9 +116,10 @@ type SortableCardProps = {
   card: Card;
   onOpen: (card: Card) => void;
   isDraggingRef: React.MutableRefObject<boolean>;
+  lang: Lang;
 };
 
-function SortableCard({ card, onOpen, isDraggingRef }: SortableCardProps) {
+function SortableCard({ card, onOpen, isDraggingRef, lang }: SortableCardProps) {
   const {
     attributes,
     listeners,
@@ -148,15 +156,15 @@ function SortableCard({ card, onOpen, isDraggingRef }: SortableCardProps) {
         <span>{card.senderEmail}</span>
       </div>
       <div className="card-meta">
-        <span>Received: {formatDate(card.receivedAt)}</span>
-        <span>Priority: {card.priority}</span>
+        <span>{t(lang, "received")}: {formatDate(card.receivedAt, lang)}</span>
+        <span>{t(lang, "priority")}: {formatPriority(lang, card.priority)}</span>
       </div>
       <div className="card-meta">
-        <span>Assigned: {card.assignedAgent ?? "-"}</span>
-        <span>Last contact: {formatDate(card.lastContactAt)}</span>
+        <span>{t(lang, "assigned")}: {card.assignedAgent ?? "-"}</span>
+        <span>{t(lang, "last_contact")}: {formatDate(card.lastContactAt, lang)}</span>
       </div>
       <div className="card-meta">
-        <span>Days no follow up: {calcDaysNoFollowUp(card)}</span>
+        <span>{t(lang, "days_no_follow_up")}: {formatDaysNoFollowUp(lang, card)}</span>
       </div>
     </button>
   );
@@ -169,25 +177,27 @@ type ColumnProps = {
   onOpen: (card: Card) => void;
   isOver: boolean;
   isDraggingRef: React.MutableRefObject<boolean>;
+  lang: Lang;
 };
 
-function Column({ status, label, cards, onOpen, isOver, isDraggingRef }: ColumnProps) {
+function Column({ status, label, cards, onOpen, isOver, isDraggingRef, lang }: ColumnProps) {
   return (
     <div className={`kanban-column${isOver ? " is-over" : ""}`}>
       <div className="kanban-header">
-        <span className="kanban-title">{status}</span>
-        <span className="kanban-subtitle">{label}</span>
+        <span className="kanban-title">{label}</span>
+        <span className="kanban-subtitle">{status}</span>
         <span className="kanban-count">{cards.length}</span>
       </div>
       <SortableContext items={cards.map((card) => card.id)} strategy={verticalListSortingStrategy}>
         <div className="kanban-cards">
-          {cards.length === 0 && <div className="kanban-empty">Sin cards</div>}
+          {cards.length === 0 && <div className="kanban-empty">{t(lang, "empty_column")}</div>}
           {cards.map((card) => (
             <SortableCard
               key={card.id}
               card={card}
               onOpen={onOpen}
               isDraggingRef={isDraggingRef}
+              lang={lang}
             />
           ))}
         </div>
@@ -197,6 +207,10 @@ function Column({ status, label, cards, onOpen, isOver, isDraggingRef }: ColumnP
 }
 
 export default function App() {
+  const [lang, setLang] = useState<Lang>(() => {
+    const stored = localStorage.getItem("lang");
+    return stored === "en" ? "en" : "es";
+  });
   const [status, setStatus] = useState<string>("idle");
   const [result, setResult] = useState<HealthResponse | null>(null);
   const [cards, setCards] = useState<Card[]>([]);
@@ -237,6 +251,10 @@ export default function App() {
   const [syncMode, setSyncMode] = useState<"auto" | "manual">("manual");
   const isAutoMode = syncMode === "auto";
 
+  useEffect(() => {
+    localStorage.setItem("lang", lang);
+  }, [lang]);
+
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   );
@@ -250,7 +268,7 @@ export default function App() {
       setCards(normalizeOrder(data));
       setLastFetchAt(new Date().toISOString());
     } catch (error) {
-      setCardsError("Error loading cards.");
+      setCardsError(t(lang, "error_reaching_api"));
     } finally {
       setCardsLoading(false);
     }
@@ -283,7 +301,7 @@ export default function App() {
       });
       await loadCards();
     } catch (error) {
-      setCardsError("Error creating card.");
+      setCardsError(t(lang, "error_reaching_api"));
     }
   };
 
@@ -292,7 +310,7 @@ export default function App() {
       await fetch(`${apiUrl}/cards`, { method: "DELETE" });
       setCards([]);
     } catch (error) {
-      setCardsError("Error clearing cards.");
+      setCardsError(t(lang, "error_reaching_api"));
     }
   };
 
@@ -326,7 +344,7 @@ export default function App() {
       const data = (await res.json()) as Comment[];
       setComments(data);
     } catch (error) {
-      setCommentsError("Error loading comments.");
+      setCommentsError(t(lang, "error_reaching_api"));
     } finally {
       setCommentsLoading(false);
     }
@@ -359,7 +377,7 @@ export default function App() {
       );
       setSelectedCard(null);
     } catch (error) {
-      setSaveError("Error saving card.");
+      setSaveError(t(lang, "error_reaching_api"));
     } finally {
       setSaving(false);
     }
@@ -369,7 +387,7 @@ export default function App() {
     if (!selectedCard) return;
     const text = newComment.trim();
     if (!text) {
-      setCommentError("Comment is required.");
+      setCommentError(t(lang, "add_comment"));
       return;
     }
     setCommentSaving(true);
@@ -386,7 +404,7 @@ export default function App() {
       setNewComment("");
       await loadComments(selectedCard.id);
     } catch (error) {
-      setCommentError("Error adding comment.");
+      setCommentError(t(lang, "error_reaching_api"));
     } finally {
       setCommentSaving(false);
     }
@@ -394,7 +412,7 @@ export default function App() {
 
   const runSyncFlow = async () => {
     if (!syncEnabled) {
-      setCardsError("Sync deshabilitado (solo lectura).");
+      setCardsError(t(lang, "sync_disabled"));
       return;
     }
     if (syncInFlightRef.current) return;
@@ -409,12 +427,12 @@ export default function App() {
       if (res.status === 400) {
         const errorBody = (await res.json()) as { error?: string };
         if (errorBody.error === "not_activated") {
-          setSyncStatus("Sync requiere activacion.");
+          setSyncStatus(t(lang, "syncing"));
           return;
         }
       }
       if (res.status === 429) {
-        setSyncStatus("Sync en progreso...");
+        setSyncStatus(t(lang, "syncing"));
         return;
       }
       const data = (await res.json()) as {
@@ -422,8 +440,9 @@ export default function App() {
         ignored: number;
         errors: number;
       };
-      setCardsError(`Sync: processed ${data.processed}, ignored ${data.ignored}`);
-      setSyncStatus(`Sync: +${data.processed} / ignored ${data.ignored}`);
+      const summary = `${t(lang, "sync_label")}: ${data.processed} ${t(lang, "sync_processed")} / ${data.ignored} ${t(lang, "sync_ignored")}`;
+      setCardsError(summary);
+      setSyncStatus(summary);
       const since = lastFetchAt ?? new Date(0).toISOString();
       const nowIso = new Date().toISOString();
       const cardsRes = await fetch(
@@ -439,8 +458,8 @@ export default function App() {
       }
       setLastFetchAt(nowIso);
     } catch (error) {
-      setCardsError("Error syncing emails.");
-      setSyncStatus("Sync error");
+      setCardsError(t(lang, "error_reaching_api"));
+      setSyncStatus(t(lang, "error_reaching_api"));
     } finally {
       syncInFlightRef.current = false;
       setSyncing(false);
@@ -449,7 +468,7 @@ export default function App() {
 
   const syncWindow = async (payload?: { from: string; to: string }) => {
     if (!syncEnabled) {
-      setWindowError("Sync deshabilitado (solo lectura).");
+      setWindowError(t(lang, "error_reaching_api"));
       return false;
     }
     if (!isAutoMode && !payload) {
@@ -474,12 +493,12 @@ export default function App() {
         30000
       );
       if (res.status === 429) {
-        setWindowResult("Sync en progreso...");
+        setWindowResult(t(lang, "syncing"));
         return false;
       }
       if (!res.ok) {
         const errorBody = (await res.json()) as { error?: string };
-        setWindowError(errorBody.error ?? "Error syncing emails.");
+        setWindowError(errorBody.error ?? t(lang, "error_reaching_api"));
         return false;
       }
       const data = (await res.json()) as {
@@ -490,11 +509,17 @@ export default function App() {
         ignored: number;
       };
       setWindowResult(
-        `Window ${formatDate(data.from)} -> ${formatDate(data.to)} | fetched ${data.fetched} | +${data.processed} / ignored ${data.ignored}`
+        `${t(lang, "sync_window")}: ${formatDate(data.from, lang)} -> ${formatDate(
+          data.to,
+          lang
+        )} | ${t(lang, "fetched")} ${data.fetched} | +${data.processed} / ${t(
+          lang,
+          "ignored"
+        )} ${data.ignored}`
       );
       return true;
     } catch (error) {
-      setWindowError("Error syncing emails.");
+      setWindowError(t(lang, "error_reaching_api"));
       return false;
     } finally {
       syncInFlightRef.current = false;
@@ -504,23 +529,23 @@ export default function App() {
 
   const syncWindowManual = async () => {
     if (!syncEnabled) {
-      setCardsError("Sync deshabilitado (solo lectura).");
+      setCardsError(t(lang, "sync_disabled"));
       return;
     }
     const fromValue = windowFrom.trim();
     const toValue = windowTo.trim();
     if (!fromValue || !toValue) {
-      setCardsError("Completa Desde (T1) y Hasta (T2).");
+      setCardsError(t(lang, "window_required"));
       return;
     }
     const fromDate = new Date(fromValue);
     const toDate = new Date(toValue);
     if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
-      setCardsError("Fechas invÃ¡lidas.");
+      setCardsError(t(lang, "window_invalid"));
       return;
     }
     if (fromDate >= toDate) {
-      setCardsError("La fecha Desde (T1) debe ser menor que Hasta (T2).");
+      setCardsError(t(lang, "window_order"));
       return;
     }
     setCardsError(null);
@@ -532,7 +557,6 @@ export default function App() {
       await loadCards();
     }
   };
-
 
   const cardsByStatus = useMemo(() => buildStatusBuckets(cards), [cards]);
 
@@ -596,7 +620,7 @@ export default function App() {
     }
     buckets[targetStatus] = targetList;
     const optimistic = normalizeOrder(
-      statusColumns.flatMap((column) => buckets[column.key])
+      statusKeys.flatMap((key) => buckets[key])
     );
     setCards(optimistic);
 
@@ -615,7 +639,7 @@ export default function App() {
       );
     } catch (error) {
       setCards(previousCards);
-      setCardsError("Error moving card.");
+      setCardsError(t(lang, "move_error"));
     }
   };
 
@@ -634,10 +658,10 @@ export default function App() {
   return (
     <div className="page">
       <main className="card">
-        <h1>DGTLABS Kanban MVP</h1>
-        <p>Internal MVP for lead intake + Kanban visibility.</p>
+        <h1>{t(lang, "app_title")}</h1>
+        <p>{t(lang, "app_subtitle")}</p>
         <label style={{ marginRight: 12 }}>
-          Modo sync
+          {t(lang, "sync_mode")}
           <select
             value={syncMode}
             onChange={(event) =>
@@ -645,12 +669,23 @@ export default function App() {
             }
             style={{ marginLeft: 8 }}
           >
-            <option value="auto">Auto</option>
-            <option value="manual">Manual</option>
+            <option value="auto">{t(lang, "sync_mode_auto")}</option>
+            <option value="manual">{t(lang, "sync_mode_manual")}</option>
+          </select>
+        </label>
+        <label style={{ marginRight: 12 }}>
+          {t(lang, "language_label")}
+          <select
+            value={lang}
+            onChange={(event) => setLang(event.target.value === "en" ? "en" : "es")}
+            style={{ marginLeft: 8 }}
+          >
+            <option value="es">{t(lang, "language_es")}</option>
+            <option value="en">{t(lang, "language_en")}</option>
           </select>
         </label>
         <button onClick={checkApi} disabled={status === "loading"}>
-          {status === "loading" ? "Checking..." : "Check API"}
+          {status === "loading" ? t(lang, "checking") : t(lang, "check_api")}
         </button>
         {syncMode !== "auto" && (
           <>
@@ -659,14 +694,14 @@ export default function App() {
               value={windowFrom}
               onChange={(event) => setWindowFrom(event.target.value)}
               style={{ marginLeft: 12 }}
-              placeholder="From (last refresh)"
+              placeholder={t(lang, "from_t1")}
             />
             <input
               type="datetime-local"
               value={windowTo}
               onChange={(event) => setWindowTo(event.target.value)}
               style={{ marginLeft: 12 }}
-              placeholder="To (new refresh)"
+              placeholder={t(lang, "to_t2")}
             />
           </>
         )}
@@ -675,19 +710,19 @@ export default function App() {
           style={{ marginLeft: 12 }}
           disabled={!syncEnabled || windowSyncing || !isAutoMode}
         >
-          Sync emails (window)
+          {t(lang, "sync_window")}
         </button>
         <button onClick={createSampleCard} style={{ marginLeft: 12 }}>
-          Create sample card
+          {t(lang, "create_sample")}
         </button>
         <button onClick={clearCards} style={{ marginLeft: 12 }}>
-          Clear cards
+          {t(lang, "clear_cards")}
         </button>
 
         <div className="result">
-          {status === "idle" && <span>Click the button to check API status.</span>}
+          {status === "idle" && <span>{t(lang, "result_idle")}</span>}
           {status === "error" && (
-            <span className="error">Error reaching API.</span>
+            <span className="error">{t(lang, "error_reaching_api")}</span>
           )}
           {status === "done" && result && (
             <pre>{JSON.stringify(result, null, 2)}</pre>
@@ -700,7 +735,7 @@ export default function App() {
         <section className="cards">
           <div className="window-panel">
             <label className="window-field">
-              Desde (T1)
+              {t(lang, "from_t1")}
               <input
                 type="datetime-local"
                 value={windowFrom}
@@ -708,7 +743,7 @@ export default function App() {
               />
             </label>
             <label className="window-field">
-              Hasta (T2)
+              {t(lang, "to_t2")}
               <input
                 type="datetime-local"
                 value={windowTo}
@@ -719,14 +754,14 @@ export default function App() {
               onClick={syncWindowManual}
               disabled={!syncEnabled || windowSyncing || isAutoMode}
             >
-              {windowSyncing ? "Syncing..." : "Sync ventana"}
+              {windowSyncing ? t(lang, "syncing") : t(lang, "sync_window")}
             </button>
           </div>
-          <h2>Kanban</h2>
-          {cardsLoading && <div>Loading cards...</div>}
+          <h2>{t(lang, "kanban_title")}</h2>
+          {cardsLoading && <div>{t(lang, "loading_cards")}</div>}
           {cardsError && <div className="error">{cardsError}</div>}
           {!cardsLoading && !cardsError && cards.length === 0 && (
-            <div>No cards yet.</div>
+            <div>{t(lang, "no_cards")}</div>
           )}
           {!cardsLoading && cards.length > 0 && (
             <DndContext
@@ -743,14 +778,15 @@ export default function App() {
               onDragEnd={handleDragEnd}
             >
               <div className="kanban">
-                {statusColumns.map((column) => (
+                {statusKeys.map((key) => (
                   <DroppableColumn
-                    key={column.key}
-                    status={column.key}
-                    label={column.label}
-                    cards={cardsByStatus[column.key]}
+                    key={key}
+                    status={key}
+                    label={t(lang, `status_${key}`)}
+                    cards={cardsByStatus[key]}
                     onOpen={openCard}
                     isDraggingRef={isDraggingRef}
+                    lang={lang}
                   />
                 ))}
               </div>
@@ -777,7 +813,7 @@ export default function App() {
               <div>
                 <h3>{selectedCard.subject}</h3>
                 <p>
-                  {selectedCard.senderName} • {selectedCard.senderEmail}
+                  {selectedCard.senderName} - {selectedCard.senderEmail}
                 </p>
               </div>
               <button className="modal-close" onClick={closeModal} type="button">
@@ -788,43 +824,43 @@ export default function App() {
             <div className="modal-body">
               <div className="form-grid">
                 <label>
-                  Status
+                  {t(lang, "status_label")}
                   <select
                     value={formStatus}
                     onChange={(event) =>
                       setFormStatus(event.target.value as Card["status"])
                     }
                   >
-                    {statusColumns.map((column) => (
-                      <option key={column.key} value={column.key}>
-                        {column.key}
+                    {statusKeys.map((key) => (
+                      <option key={key} value={key}>
+                        {t(lang, `status_${key}`)}
                       </option>
                     ))}
                   </select>
                 </label>
                 <label>
-                  Priority
+                  {t(lang, "priority_label")}
                   <select
                     value={formPriority}
                     onChange={(event) =>
                       setFormPriority(event.target.value as Card["priority"])
                     }
                   >
-                    <option value="LOW">LOW</option>
-                    <option value="MEDIUM">MEDIUM</option>
-                    <option value="HIGH">HIGH</option>
+                    <option value="LOW">{t(lang, "priority_low")}</option>
+                    <option value="MEDIUM">{t(lang, "priority_medium")}</option>
+                    <option value="HIGH">{t(lang, "priority_high")}</option>
                   </select>
                 </label>
                 <label>
-                  Assigned agent
+                  {t(lang, "assigned_agent")}
                   <input
                     value={formAssignedAgent}
                     onChange={(event) => setFormAssignedAgent(event.target.value)}
-                    placeholder="Unassigned"
+                    placeholder={t(lang, "assigned_agent_placeholder")}
                   />
                 </label>
                 <label>
-                  Last contact at
+                  {t(lang, "last_contact_at")}
                   <input
                     type="datetime-local"
                     value={formLastContactAt}
@@ -832,34 +868,34 @@ export default function App() {
                   />
                 </label>
                 <div className="readonly-field">
-                  Days no follow up
-                  <span>{calcDaysNoFollowUp(selectedCard)}</span>
+                  {t(lang, "days_no_follow_up")}
+                  <span>{formatDaysNoFollowUp(lang, selectedCard)}</span>
                 </div>
                 <div className="readonly-field">
-                  Received at
-                  <span>{formatDate(selectedCard.receivedAt)}</span>
+                  {t(lang, "received_at")}
+                  <span>{formatDate(selectedCard.receivedAt, lang)}</span>
                 </div>
               </div>
 
               <div className="email-body">
-                <div className="email-body-title">Email body</div>
+                <div className="email-body-title">{t(lang, "email_body")}</div>
                 <pre className="email-body-content">
-                  {selectedCard.body || "No email body available."}
+                  {selectedCard.body || t(lang, "no_email_body")}
                 </pre>
               </div>
 
               {saveError && <div className="error">{saveError}</div>}
               <button onClick={saveCard} disabled={saving} type="button">
-                {saving ? "Saving..." : "Save"}
+                {saving ? t(lang, "saving") : t(lang, "save")}
               </button>
             </div>
 
             <div className="modal-comments">
-              <h4>Comments</h4>
-              {commentsLoading && <div>Loading comments...</div>}
+              <h4>{t(lang, "comments")}</h4>
+              {commentsLoading && <div>{t(lang, "loading_cards")}</div>}
               {commentsError && <div className="error">{commentsError}</div>}
               {!commentsLoading && comments.length === 0 && (
-                <div className="muted">No comments yet.</div>
+                <div className="muted">{t(lang, "no_comments")}</div>
               )}
               {comments.length > 0 && (
                 <ul className="comment-list">
@@ -867,7 +903,7 @@ export default function App() {
                     <li key={comment.id} className="comment-item">
                       <div>{comment.text}</div>
                       <span className="comment-date">
-                        {formatDate(comment.createdAt)}
+                        {formatDate(comment.createdAt, lang)}
                       </span>
                     </li>
                   ))}
@@ -876,7 +912,7 @@ export default function App() {
               <textarea
                 value={newComment}
                 onChange={(event) => setNewComment(event.target.value)}
-                placeholder="Add a comment..."
+                placeholder={t(lang, "add_comment")}
                 rows={3}
               />
               {commentError && <div className="error">{commentError}</div>}
@@ -885,7 +921,7 @@ export default function App() {
                 disabled={commentSaving}
                 type="button"
               >
-                {commentSaving ? "Adding..." : "Add Comment"}
+                {commentSaving ? t(lang, "adding_comment") : t(lang, "add_comment")}
               </button>
             </div>
           </div>
@@ -901,16 +937,17 @@ type DroppableColumnProps = {
   cards: Card[];
   onOpen: (card: Card) => void;
   isDraggingRef: React.MutableRefObject<boolean>;
+  lang: Lang;
 };
 
-function DroppableColumn({ status, label, cards, onOpen, isDraggingRef }: DroppableColumnProps) {
+function DroppableColumn({ status, label, cards, onOpen, isDraggingRef, lang }: DroppableColumnProps) {
   const { setNodeRef, isOver } = useDroppable({
     id: `column:${status}`,
     data: { type: "column", status }
   });
 
   return (
-    <div ref={setNodeRef}>
+    <div ref={setNodeRef} className="kanban-column-wrapper">
       <Column
         status={status}
         label={label}
@@ -918,11 +955,8 @@ function DroppableColumn({ status, label, cards, onOpen, isDraggingRef }: Droppa
         onOpen={onOpen}
         isOver={isOver}
         isDraggingRef={isDraggingRef}
+        lang={lang}
       />
     </div>
   );
 }
-
-
-
-
