@@ -1,7 +1,14 @@
 import express from "express";
 import dotenv from "dotenv";
 import { prisma } from "./prisma";
-import { syncImapOnce } from "./email/imapWorker";
+import {
+  activateMailbox,
+  getImapConfig,
+  getMailboxKey,
+  isSyncInProgress,
+  syncImapOnce,
+  syncImapWindow
+} from "./email/imapWorker";
 
 dotenv.config();
 
@@ -229,7 +236,67 @@ app.post("/cards/:id/comments", async (req, res) => {
 });
 
 app.post("/sync/email", async (_req, res) => {
+  if (isSyncInProgress()) {
+    res.status(429).json({ error: "sync_in_progress" });
+    return;
+  }
+  const config = getImapConfig();
+  if (!config) {
+    res.status(400).json({ error: "not_configured" });
+    return;
+  }
+  const mailboxKey = getMailboxKey(config);
+  const mailboxState = await prisma.mailboxState.findUnique({
+    where: { mailboxKey }
+  });
+  if (!mailboxState || !mailboxState.isActivated) {
+    res.status(400).json({ error: "not_activated" });
+    return;
+  }
   const result = await syncImapOnce();
+  res.json(result);
+});
+
+app.post("/sync/email/window", async (req, res) => {
+  if (isSyncInProgress()) {
+    res.status(429).json({ error: "sync_in_progress" });
+    return;
+  }
+  try {
+    const body = req.body ?? {};
+    const from = typeof body.from === "string" || body.from === null ? body.from : undefined;
+    const to = typeof body.to === "string" || body.to === null ? body.to : undefined;
+    const result = await syncImapWindow(from ?? null, to ?? null);
+    res.json(result);
+  } catch (error) {
+    if (error instanceof Error) {
+      if (error.message === "missing_config") {
+        res.status(400).json({ error: "not_configured" });
+        return;
+      }
+      if (error.message === "invalid_window") {
+        res.status(400).json({ error: "invalid_window" });
+        return;
+      }
+      if (error.message === "sync_in_progress") {
+        res.status(429).json({ error: "sync_in_progress" });
+        return;
+      }
+    }
+    res.status(500).json({ error: "sync_failed" });
+  }
+});
+
+app.post("/email/activate", async (_req, res) => {
+  if (isSyncInProgress()) {
+    res.status(429).json({ error: "sync_in_progress" });
+    return;
+  }
+  const result = await activateMailbox();
+  if (!result.activated) {
+    res.status(400).json({ error: "not_configured" });
+    return;
+  }
   res.json(result);
 });
 

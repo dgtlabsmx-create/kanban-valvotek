@@ -19,6 +19,7 @@
 
 - `VITE_AUTO_REFRESH=true|false`
 - `VITE_REFRESH_INTERVAL_MS=15000`
+- `VITE_SYNC_MODE=auto|manual` (auto calls `/sync/email/window` without inputs)
 
 ## Prisma Studio
 

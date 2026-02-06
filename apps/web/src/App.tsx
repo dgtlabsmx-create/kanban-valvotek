@@ -51,6 +51,7 @@ const statusColumns = [
 ] as const;
 
 const DEFAULT_API_URL = "http://localhost:3001";
+const TIME_ZONE = "America/Monterrey";
 
 type StatusKey = (typeof statusColumns)[number]["key"];
 
@@ -77,7 +78,7 @@ const formatDate = (value: string | null) => {
   if (!value) return "-";
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return "-";
-  return parsed.toLocaleString();
+  return parsed.toLocaleString("es-MX", { timeZone: TIME_ZONE });
 };
 
 const calcDaysNoFollowUp = (card: Card) => {
@@ -87,6 +88,20 @@ const calcDaysNoFollowUp = (card: Card) => {
   const diffMs = Date.now() - parsed.getTime();
   const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
   return `${days} day${days === 1 ? "" : "s"}`;
+};
+
+const fetchWithTimeout = async (
+  url: string,
+  options: RequestInit | undefined,
+  timeoutMs: number
+) => {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timeoutId);
+  }
 };
 
 type SortableCardProps = {
@@ -203,6 +218,15 @@ export default function App() {
   const isDraggingRef = useRef<boolean>(false);
   const syncInFlightRef = useRef<boolean>(false);
   const [lastFetchAt, setLastFetchAt] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState<boolean>(false);
+  const [syncStatus, setSyncStatus] = useState<string>("");
+  const [isActivated, setIsActivated] = useState<boolean>(false);
+  const [activationNotice, setActivationNotice] = useState<string | null>(null);
+  const [windowFrom, setWindowFrom] = useState<string>("");
+  const [windowTo, setWindowTo] = useState<string>("");
+  const [windowResult, setWindowResult] = useState<string>("");
+  const [windowError, setWindowError] = useState<string | null>(null);
+  const [windowSyncing, setWindowSyncing] = useState<boolean>(false);
   const apiUrl = import.meta.env.VITE_API_URL || DEFAULT_API_URL;
 
   const syncEnabled =
@@ -211,6 +235,7 @@ export default function App() {
     String(import.meta.env.VITE_AUTO_REFRESH ?? "true") === "true";
   const refreshIntervalMs =
     Number(import.meta.env.VITE_REFRESH_INTERVAL_MS ?? "15000") || 15000;
+  const syncMode = String(import.meta.env.VITE_SYNC_MODE ?? "auto");
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
@@ -374,14 +399,32 @@ export default function App() {
     }
     if (syncInFlightRef.current) return;
     syncInFlightRef.current = true;
+    setSyncing(true);
     try {
-      const res = await fetch(`${apiUrl}/sync/email`, { method: "POST" });
+      const res = await fetchWithTimeout(
+        `${apiUrl}/sync/email`,
+        { method: "POST" },
+        30000
+      );
+      if (res.status === 400) {
+        const errorBody = (await res.json()) as { error?: string };
+        if (errorBody.error === "not_activated") {
+          setSyncStatus("Sync requiere activacion.");
+          setActivationNotice("Activa la conexión para iniciar la sincronización.");
+          return;
+        }
+      }
+      if (res.status === 429) {
+        setSyncStatus("Sync en progreso...");
+        return;
+      }
       const data = (await res.json()) as {
         processed: number;
         ignored: number;
         errors: number;
       };
       setCardsError(`Sync: processed ${data.processed}, ignored ${data.ignored}`);
+      setSyncStatus(`Sync: +${data.processed} / ignored ${data.ignored}`);
       const since = lastFetchAt ?? new Date(0).toISOString();
       const nowIso = new Date().toISOString();
       const cardsRes = await fetch(
@@ -396,10 +439,86 @@ export default function App() {
         });
       }
       setLastFetchAt(nowIso);
+      setIsActivated(true);
+      setActivationNotice(null);
     } catch (error) {
       setCardsError("Error syncing emails.");
+      setSyncStatus("Sync error");
     } finally {
       syncInFlightRef.current = false;
+      setSyncing(false);
+    }
+  };
+
+  const syncWindow = async () => {
+    if (!syncEnabled) {
+      setWindowError("Sync deshabilitado (solo lectura).");
+      return;
+    }
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    setWindowSyncing(true);
+    setWindowError(null);
+    setWindowResult("");
+    try {
+      const body =
+        syncMode === "auto"
+          ? undefined
+          : {
+              from: windowFrom.trim()
+                ? new Date(windowFrom.trim()).toISOString()
+                : null,
+              to: windowTo.trim() ? new Date(windowTo.trim()).toISOString() : null
+            };
+      const res = await fetchWithTimeout(
+        `${apiUrl}/sync/email/window`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: body ? JSON.stringify(body) : undefined
+        },
+        30000
+      );
+      if (res.status === 429) {
+        setWindowResult("Sync en progreso...");
+        return;
+      }
+      if (!res.ok) {
+        const errorBody = (await res.json()) as { error?: string };
+        setWindowError(errorBody.error ?? "Error syncing emails.");
+        return;
+      }
+      const data = (await res.json()) as {
+        from: string;
+        to: string;
+        fetched: number;
+        processed: number;
+        ignored: number;
+      };
+      setWindowResult(
+        `Window ${formatDate(data.from)} -> ${formatDate(data.to)} | fetched ${data.fetched} | +${data.processed} / ignored ${data.ignored}`
+      );
+      setIsActivated(true);
+      setActivationNotice(null);
+    } catch (error) {
+      setWindowError("Error syncing emails.");
+    } finally {
+      syncInFlightRef.current = false;
+      setWindowSyncing(false);
+    }
+  };
+
+  const activateMailbox = async () => {
+    try {
+      const res = await fetch(`${apiUrl}/email/activate`, { method: "POST" });
+      if (!res.ok) {
+        setActivationNotice("No se pudo activar la conexión.");
+        return;
+      }
+      setIsActivated(true);
+      setActivationNotice(null);
+    } catch (error) {
+      setActivationNotice("No se pudo activar la conexión.");
     }
   };
 
@@ -493,12 +612,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!autoRefreshEnabled || !syncEnabled) return;
+    if (!autoRefreshEnabled || !syncEnabled || !isActivated) return;
     const interval = setInterval(() => {
-      runSyncFlow();
+      if (syncMode === "auto") {
+        syncWindow();
+      } else {
+        runSyncFlow();
+      }
     }, refreshIntervalMs);
     return () => clearInterval(interval);
-  }, [autoRefreshEnabled, refreshIntervalMs, lastFetchAt, syncEnabled]);
+  }, [
+    autoRefreshEnabled,
+    refreshIntervalMs,
+    lastFetchAt,
+    syncEnabled,
+    isActivated,
+    syncMode
+  ]);
 
   return (
     <div className="page">
@@ -508,8 +638,40 @@ export default function App() {
         <button onClick={checkApi} disabled={status === "loading"}>
           {status === "loading" ? "Checking..." : "Check API"}
         </button>
-        <button onClick={runSyncFlow} style={{ marginLeft: 12 }} disabled={!syncEnabled}>
+        <button
+          onClick={runSyncFlow}
+          style={{ marginLeft: 12 }}
+          disabled={!syncEnabled || syncing}
+        >
           Sync RFQ Emails
+        </button>
+        {syncMode !== "auto" && (
+          <>
+            <input
+              type="datetime-local"
+              value={windowFrom}
+              onChange={(event) => setWindowFrom(event.target.value)}
+              style={{ marginLeft: 12 }}
+              placeholder="From (last refresh)"
+            />
+            <input
+              type="datetime-local"
+              value={windowTo}
+              onChange={(event) => setWindowTo(event.target.value)}
+              style={{ marginLeft: 12 }}
+              placeholder="To (new refresh)"
+            />
+          </>
+        )}
+        <button
+          onClick={syncWindow}
+          style={{ marginLeft: 12 }}
+          disabled={!syncEnabled || windowSyncing}
+        >
+          Sync emails (window)
+        </button>
+        <button onClick={activateMailbox} style={{ marginLeft: 12 }}>
+          Activar conexión (sin historial)
         </button>
         <button onClick={createSampleCard} style={{ marginLeft: 12 }}>
           Create sample card
@@ -526,6 +688,10 @@ export default function App() {
           {status === "done" && result && (
             <pre>{JSON.stringify(result, null, 2)}</pre>
           )}
+          {syncStatus && <div className="muted">{syncStatus}</div>}
+          {windowResult && <div className="muted">{windowResult}</div>}
+          {windowError && <div className="error">{windowError}</div>}
+          {activationNotice && <div className="muted">{activationNotice}</div>}
         </div>
 
         <section className="cards">

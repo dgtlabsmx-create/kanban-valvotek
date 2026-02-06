@@ -41,8 +41,19 @@ model EmailProcessed {
 }
 
 model MailboxState {
-  id         String   @id @default(cuid())
-  mailboxKey String   @unique
-  lastUid    Int      @default(0)
-  updatedAt  DateTime @updatedAt
+  id          String   @id @default(cuid())
+  mailboxKey  String   @unique
+  lastUid     Int      @default(0)
+  activatedAt DateTime @default(now())
+  lastSyncAt  DateTime?
+  isActivated Boolean  @default(false)
+  updatedAt   DateTime @updatedAt
+}
+
+model EmailSyncWindow {
+  id             String   @id @default(cuid())
+  mailboxKey     String   @unique
+  lastRefreshAt  DateTime
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 }
