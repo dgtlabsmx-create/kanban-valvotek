@@ -232,9 +232,6 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const isDraggingRef = useRef<boolean>(false);
   const syncInFlightRef = useRef<boolean>(false);
-  const [lastFetchAt, setLastFetchAt] = useState<string | null>(null);
-  const [syncing, setSyncing] = useState<boolean>(false);
-  const [syncStatus, setSyncStatus] = useState<string>("");
   const [windowFrom, setWindowFrom] = useState<string>("");
   const [windowTo, setWindowTo] = useState<string>("");
   const [windowResult, setWindowResult] = useState<string>("");
@@ -244,12 +241,6 @@ export default function App() {
 
   const syncEnabled =
     String(import.meta.env.VITE_EMAIL_SYNC_ENABLED ?? "true") === "true";
-  const autoRefreshEnabled =
-    String(import.meta.env.VITE_AUTO_REFRESH ?? "true") === "true";
-  const refreshIntervalMs =
-    Number(import.meta.env.VITE_REFRESH_INTERVAL_MS ?? "15000") || 15000;
-  const [syncMode, setSyncMode] = useState<"auto" | "manual">("manual");
-  const isAutoMode = syncMode === "auto";
 
   useEffect(() => {
     localStorage.setItem("lang", lang);
@@ -266,7 +257,6 @@ export default function App() {
       const res = await fetch(`${apiUrl}/cards`);
       const data = (await res.json()) as Card[];
       setCards(normalizeOrder(data));
-      setLastFetchAt(new Date().toISOString());
     } catch (error) {
       setCardsError(t(lang, "error_reaching_api"));
     } finally {
@@ -409,68 +399,9 @@ export default function App() {
     }
   };
 
-  const runSyncFlow = async () => {
-    if (!syncEnabled) {
-      setCardsError(t(lang, "sync_disabled"));
-      return;
-    }
-    if (syncInFlightRef.current) return;
-    syncInFlightRef.current = true;
-    setSyncing(true);
-    try {
-      const res = await fetchWithTimeout(
-        `${apiUrl}/sync/email`,
-        { method: "POST" },
-        30000
-      );
-      if (res.status === 400) {
-        const errorBody = (await res.json()) as { error?: string };
-        if (errorBody.error === "not_activated") {
-          setSyncStatus(t(lang, "syncing"));
-          return;
-        }
-      }
-      if (res.status === 429) {
-        setSyncStatus(t(lang, "syncing"));
-        return;
-      }
-      const data = (await res.json()) as {
-        processed: number;
-        ignored: number;
-        errors: number;
-      };
-      const summary = `${t(lang, "sync_label")}: ${data.processed} ${t(lang, "sync_processed")} / ${data.ignored} ${t(lang, "sync_ignored")}`;
-      setCardsError(summary);
-      setSyncStatus(summary);
-      const since = lastFetchAt ?? new Date(0).toISOString();
-      const nowIso = new Date().toISOString();
-      const cardsRes = await fetch(
-        `${apiUrl}/cards?since=${encodeURIComponent(since)}`
-      );
-      const newCards = (await cardsRes.json()) as Card[];
-      if (newCards.length > 0) {
-        setCards((prev) => {
-          const map = new Map(prev.map((card) => [card.id, card]));
-          newCards.forEach((card) => map.set(card.id, card));
-          return normalizeOrder(Array.from(map.values()));
-        });
-      }
-      setLastFetchAt(nowIso);
-    } catch (error) {
-      setCardsError(t(lang, "error_reaching_api"));
-      setSyncStatus(t(lang, "error_reaching_api"));
-    } finally {
-      syncInFlightRef.current = false;
-      setSyncing(false);
-    }
-  };
-
   const syncWindow = async (payload?: { from: string; to: string }) => {
     if (!syncEnabled) {
       setWindowError(t(lang, "error_reaching_api"));
-      return false;
-    }
-    if (!isAutoMode && !payload) {
       return false;
     }
     if (syncInFlightRef.current) return false;
@@ -552,6 +483,18 @@ export default function App() {
       from: windowFrom.trim(),
       to: windowTo.trim()
     });
+    if (ok) {
+      await loadCards();
+    }
+  };
+
+  const syncSinceLast = async () => {
+    if (!syncEnabled) {
+      setCardsError(t(lang, "sync_disabled"));
+      return;
+    }
+    setCardsError(null);
+    const ok = await syncWindow();
     if (ok) {
       await loadCards();
     }
@@ -646,32 +589,11 @@ export default function App() {
     loadCards();
   }, []);
 
-  useEffect(() => {
-    if (!autoRefreshEnabled || !syncEnabled || !isAutoMode) return;
-    const interval = setInterval(() => {
-      syncWindow();
-    }, refreshIntervalMs);
-    return () => clearInterval(interval);
-  }, [autoRefreshEnabled, refreshIntervalMs, lastFetchAt, syncEnabled, isAutoMode]);
-
   return (
     <div className="page">
       <main className="card">
         <h1>{t(lang, "app_title")}</h1>
         <p>{t(lang, "app_subtitle")}</p>
-        <label style={{ marginRight: 12 }}>
-          {t(lang, "sync_mode")}
-          <select
-            value={syncMode}
-            onChange={(event) =>
-              setSyncMode(event.target.value === "manual" ? "manual" : "auto")
-            }
-            style={{ marginLeft: 8 }}
-          >
-            <option value="auto">{t(lang, "sync_mode_auto")}</option>
-            <option value="manual">{t(lang, "sync_mode_manual")}</option>
-          </select>
-        </label>
         <label style={{ marginRight: 12 }}>
           {t(lang, "language_label")}
           <select
@@ -699,7 +621,6 @@ export default function App() {
           {status === "done" && result && (
             <pre>{JSON.stringify(result, null, 2)}</pre>
           )}
-          {syncStatus && <div className="muted">{syncStatus}</div>}
           {windowResult && <div className="muted">{windowResult}</div>}
           {windowError && <div className="error">{windowError}</div>}
         </div>
@@ -724,9 +645,16 @@ export default function App() {
             </label>
             <button
               onClick={syncWindowManual}
-              disabled={!syncEnabled || windowSyncing || isAutoMode}
+              disabled={!syncEnabled || windowSyncing}
             >
               {windowSyncing ? t(lang, "syncing") : t(lang, "sync_window")}
+            </button>
+            <button
+              onClick={syncSinceLast}
+              disabled={!syncEnabled || windowSyncing}
+              style={{ marginLeft: 12 }}
+            >
+              {windowSyncing ? t(lang, "syncing") : t(lang, "sync_since_last")}
             </button>
           </div>
           <h2>{t(lang, "kanban_title")}</h2>
