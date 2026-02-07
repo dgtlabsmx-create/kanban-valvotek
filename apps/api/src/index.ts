@@ -80,6 +80,19 @@ app.delete("/cards", async (_req, res) => {
   res.status(204).send();
 });
 
+app.delete("/cards/:id", async (req, res) => {
+  const { id } = req.params;
+  try {
+    await prisma.$transaction([
+      prisma.comment.deleteMany({ where: { cardId: id } }),
+      prisma.card.delete({ where: { id } })
+    ]);
+    res.status(204).send();
+  } catch {
+    res.status(404).json({ error: "Card not found" });
+  }
+});
+
 app.post("/cards", async (req, res) => {
   const { subject, senderName, senderEmail, receivedAt, source, body } = req.body ?? {};
 

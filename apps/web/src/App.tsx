@@ -275,6 +275,11 @@ export default function App() {
   };
 
   const checkApi = async () => {
+    if (status !== "idle") {
+      setStatus("idle");
+      setResult(null);
+      return;
+    }
     setStatus("loading");
     setResult(null);
     try {
@@ -284,33 +289,6 @@ export default function App() {
       setStatus("done");
     } catch (error) {
       setStatus("error");
-    }
-  };
-
-  const createSampleCard = async () => {
-    try {
-      await fetch(`${apiUrl}/cards`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          subject: "Sample lead from demo",
-          senderName: "Jane Doe",
-          senderEmail: "jane.doe@example.com",
-          source: "MANUAL"
-        })
-      });
-      await loadCards();
-    } catch (error) {
-      setCardsError(t(lang, "error_reaching_api"));
-    }
-  };
-
-  const clearCards = async () => {
-    try {
-      await fetch(`${apiUrl}/cards`, { method: "DELETE" });
-      setCards([]);
-    } catch (error) {
-      setCardsError(t(lang, "error_reaching_api"));
     }
   };
 
@@ -378,6 +356,27 @@ export default function App() {
       setSelectedCard(null);
     } catch (error) {
       setSaveError(t(lang, "error_reaching_api"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteCard = async () => {
+    if (!selectedCard) return;
+    if (!window.confirm(t(lang, "delete_confirm"))) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const res = await fetch(`${apiUrl}/cards/${selectedCard.id}`, {
+        method: "DELETE"
+      });
+      if (!res.ok) {
+        throw new Error("Failed to delete");
+      }
+      setCards((prev) => prev.filter((cardItem) => cardItem.id !== selectedCard.id));
+      closeModal();
+    } catch (error) {
+      setSaveError(t(lang, "delete_failed"));
     } finally {
       setSaving(false);
     }
@@ -685,38 +684,11 @@ export default function App() {
           </select>
         </label>
         <button onClick={checkApi} disabled={status === "loading"}>
-          {status === "loading" ? t(lang, "checking") : t(lang, "check_api")}
-        </button>
-        {syncMode !== "auto" && (
-          <>
-            <input
-              type="datetime-local"
-              value={windowFrom}
-              onChange={(event) => setWindowFrom(event.target.value)}
-              style={{ marginLeft: 12 }}
-              placeholder={t(lang, "from_t1")}
-            />
-            <input
-              type="datetime-local"
-              value={windowTo}
-              onChange={(event) => setWindowTo(event.target.value)}
-              style={{ marginLeft: 12 }}
-              placeholder={t(lang, "to_t2")}
-            />
-          </>
-        )}
-        <button
-          onClick={syncWindow}
-          style={{ marginLeft: 12 }}
-          disabled={!syncEnabled || windowSyncing || !isAutoMode}
-        >
-          {t(lang, "sync_window")}
-        </button>
-        <button onClick={createSampleCard} style={{ marginLeft: 12 }}>
-          {t(lang, "create_sample")}
-        </button>
-        <button onClick={clearCards} style={{ marginLeft: 12 }}>
-          {t(lang, "clear_cards")}
+          {status === "loading"
+            ? t(lang, "checking")
+            : status === "idle"
+              ? t(lang, "check_api")
+              : t(lang, "hide_api")}
         </button>
 
         <div className="result">
@@ -887,6 +859,9 @@ export default function App() {
               {saveError && <div className="error">{saveError}</div>}
               <button onClick={saveCard} disabled={saving} type="button">
                 {saving ? t(lang, "saving") : t(lang, "save")}
+              </button>
+              <button onClick={deleteCard} disabled={saving} type="button">
+                {t(lang, "delete_card")}
               </button>
             </div>
 
