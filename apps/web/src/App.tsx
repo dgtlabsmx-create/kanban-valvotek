@@ -239,8 +239,6 @@ export default function App() {
   const [windowSyncing, setWindowSyncing] = useState<boolean>(false);
   const apiUrl = import.meta.env.VITE_API_URL || DEFAULT_API_URL;
 
-  const syncEnabled =
-    String(import.meta.env.VITE_EMAIL_SYNC_ENABLED ?? "true") === "true";
 
   useEffect(() => {
     localStorage.setItem("lang", lang);
@@ -400,10 +398,6 @@ export default function App() {
   };
 
   const syncWindow = async (payload?: { from: string; to: string }) => {
-    if (!syncEnabled) {
-      setWindowError(t(lang, "error_reaching_api"));
-      return false;
-    }
     if (syncInFlightRef.current) return false;
     syncInFlightRef.current = true;
     setWindowSyncing(true);
@@ -458,10 +452,6 @@ export default function App() {
   };
 
   const syncWindowManual = async () => {
-    if (!syncEnabled) {
-      setCardsError(t(lang, "sync_disabled"));
-      return;
-    }
     const fromValue = windowFrom.trim();
     const toValue = windowTo.trim();
     if (!fromValue || !toValue) {
@@ -489,10 +479,6 @@ export default function App() {
   };
 
   const syncSinceLast = async () => {
-    if (!syncEnabled) {
-      setCardsError(t(lang, "sync_disabled"));
-      return;
-    }
     setCardsError(null);
     const ok = await syncWindow();
     if (ok) {
@@ -504,12 +490,9 @@ export default function App() {
 
   const activeCard = activeId ? cards.find((card) => card.id === activeId) : null;
 
-  const handleDragEnd = async (event: {
-    active: { id: string };
-    over: { id: string } | null;
-  }) => {
-    const activeCardId = event.active.id;
-    const overId = event.over?.id;
+  const handleDragEnd = (event: { active: { id: string | number }; over: { id: string | number } | null }) => {
+    const activeCardId = String(event.active.id);
+    const overId = event.over?.id ? String(event.over.id) : null;
     setActiveId(null);
     setTimeout(() => {
       isDraggingRef.current = false;
@@ -522,22 +505,33 @@ export default function App() {
     if (!current) return;
 
     const overCard = cards.find((card) => card.id === overId);
-    const targetStatus: StatusKey | null = overCard
-      ? overCard.status
+    let targetStatus: StatusKey | null = overCard
+      ? overCard.status === "QUOTED"
+        ? "CONTACTED"
+        : overCard.status
       : typeof overId === "string" && overId.startsWith("column:")
         ? (overId.replace("column:", "") as StatusKey)
         : null;
 
     if (!targetStatus) return;
 
-    if (current.status === targetStatus && overCard) {
-      const statusCards = cards.filter((card) => card.status === current.status);
+    // Normalize current status to handle "QUOTED" -> "CONTACTED"
+    const currentStatus: StatusKey = current.status === "QUOTED" ? "CONTACTED" : (current.status as StatusKey);
+
+    if (currentStatus === targetStatus && overCard) {
+      const statusCards = cards.filter((card) => {
+        const s = card.status === "QUOTED" ? "CONTACTED" : card.status;
+        return s === currentStatus;
+      });
       const oldIndex = statusCards.findIndex((card) => card.id === current.id);
       const newIndex = statusCards.findIndex((card) => card.id === overCard.id);
       if (oldIndex !== -1 && newIndex !== -1) {
         const reordered = arrayMove(statusCards, oldIndex, newIndex);
         const nextCards = normalizeOrder([
-          ...cards.filter((card) => card.status !== current.status),
+          ...cards.filter((card) => {
+            const s = card.status === "QUOTED" ? "CONTACTED" : card.status;
+            return s !== currentStatus;
+          }),
           ...reordered
         ]);
         setCards(nextCards);
@@ -547,7 +541,7 @@ export default function App() {
 
     const previousCards = cards;
     const buckets = buildStatusBuckets(cards);
-    buckets[current.status] = buckets[current.status].filter(
+    buckets[currentStatus] = buckets[currentStatus].filter(
       (card) => card.id !== current.id
     );
     const targetList = buckets[targetStatus];
@@ -566,23 +560,25 @@ export default function App() {
     );
     setCards(optimistic);
 
-    try {
-      const res = await fetch(`${apiUrl}/cards/${current.id}/move`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: targetStatus })
+    // Fire async operation in background without awaiting
+    fetch(`${apiUrl}/cards/${current.id}/move`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: targetStatus })
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error("Failed to move");
+        }
+        const updated = (await res.json()) as Card;
+        setCards((prev) =>
+          prev.map((cardItem) => (cardItem.id === updated.id ? updated : cardItem))
+        );
+      })
+      .catch(() => {
+        setCards(previousCards);
+        setCardsError(t(lang, "move_error"));
       });
-      if (!res.ok) {
-        throw new Error("Failed to move");
-      }
-      const updated = (await res.json()) as Card;
-      setCards((prev) =>
-        prev.map((cardItem) => (cardItem.id === updated.id ? updated : cardItem))
-      );
-    } catch (error) {
-      setCards(previousCards);
-      setCardsError(t(lang, "move_error"));
-    }
   };
 
   useEffect(() => {
@@ -645,13 +641,13 @@ export default function App() {
             </label>
             <button
               onClick={syncWindowManual}
-              disabled={!syncEnabled || windowSyncing}
+              disabled={windowSyncing}
             >
               {windowSyncing ? t(lang, "syncing") : t(lang, "sync_window")}
             </button>
             <button
               onClick={syncSinceLast}
-              disabled={!syncEnabled || windowSyncing}
+              disabled={windowSyncing}
               style={{ marginLeft: 12 }}
             >
               {windowSyncing ? t(lang, "syncing") : t(lang, "sync_since_last")}
