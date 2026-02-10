@@ -285,6 +285,10 @@ export default function App() {
     }
   };
 
+  const downloadCardsCsv = () => {
+    window.open(`${apiUrl}/cards/export.csv`, "_blank", "noopener,noreferrer");
+  };
+
   const openCard = (card: Card) => {
     setSelectedCard(card);
     setFormStatus(card.status);
@@ -616,6 +620,9 @@ export default function App() {
             : status === "idle"
               ? t(lang, "check_api")
               : t(lang, "hide_api")}
+        </button>
+        <button onClick={downloadCardsCsv} type="button" style={{ marginLeft: 12 }}>
+          {t(lang, "download_csv")}
         </button>
 
         <div className="result">

@@ -1,6 +1,8 @@
 import express from "express";
 import dotenv from "dotenv";
+import fs from "node:fs/promises";
 import { prisma } from "./prisma";
+import { cardsCsvPath, syncCardsCsv, syncCardsCsvSafe } from "./cardsCsv";
 import {
   getImapConfig,
   getMailboxKey,
@@ -75,8 +77,19 @@ app.get("/cards", async (req, res) => {
   res.json(cards);
 });
 
+app.get("/cards/export.csv", async (_req, res) => {
+  try {
+    await syncCardsCsv();
+    await fs.access(cardsCsvPath);
+    res.download(cardsCsvPath, "cards_live.csv");
+  } catch (error) {
+    res.status(500).json({ error: "csv_export_failed" });
+  }
+});
+
 app.delete("/cards", async (_req, res) => {
   await prisma.card.deleteMany();
+  await syncCardsCsvSafe();
   res.status(204).send();
 });
 
@@ -87,6 +100,7 @@ app.delete("/cards/:id", async (req, res) => {
       prisma.comment.deleteMany({ where: { cardId: id } }),
       prisma.card.delete({ where: { id } })
     ]);
+    await syncCardsCsvSafe();
     res.status(204).send();
   } catch {
     res.status(404).json({ error: "Card not found" });
@@ -152,6 +166,7 @@ app.post("/cards", async (req, res) => {
     }
   });
 
+  await syncCardsCsvSafe();
   res.status(201).json(card);
 });
 
@@ -211,6 +226,7 @@ app.patch("/cards/:id", async (req, res) => {
     data
   });
 
+  await syncCardsCsvSafe();
   res.json(card);
 });
 
@@ -228,6 +244,7 @@ app.patch("/cards/:id/move", async (req, res) => {
     data: { status }
   });
 
+  await syncCardsCsvSafe();
   res.json(card);
 });
 
@@ -327,4 +344,5 @@ app.post("/sync/email/window", async (req, res) => {
 
 app.listen(port, () => {
   console.log(`API listening on http://localhost:${port}`);
+  void syncCardsCsvSafe();
 });

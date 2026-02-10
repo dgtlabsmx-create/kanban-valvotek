@@ -1,6 +1,7 @@
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { prisma } from "../prisma";
+import { syncCardsCsvSafe } from "../cardsCsv";
 import { rfqFilter } from "./rfqFilter";
 
 type SyncResult = {
@@ -181,7 +182,12 @@ const processMessage = async (
   message: { source?: Buffer; uid?: number },
   mailbox: string
 ) => {
-  if (!message?.source || !message.uid) return { processed: false, ignored: false };
+  if (!message?.source || !message.uid) {
+    console.log("[imap] skipped message without source/uid", {
+      uid: message?.uid ?? null
+    });
+    return { processed: false, ignored: false };
+  }
 
   const parsed = await simpleParser(message.source);
   const subject = parsed.subject ?? "";
@@ -189,10 +195,21 @@ const processMessage = async (
   const senderName = from?.name ?? "";
   const senderEmail = (from?.address ?? "").trim().toLowerCase();
   const receivedAt = parsed.date ?? new Date();
-  const text = parsed.text ?? parsed.html ?? "";
+  const text =
+    typeof parsed.text === "string"
+      ? parsed.text
+      : typeof parsed.html === "string"
+        ? parsed.html
+        : "";
   const attachments = parsed.attachments ?? [];
   const uid = message.uid;
   const normalizedSubject = subject.trim();
+  console.log("[imap] analyzing", {
+    uid,
+    subject: normalizedSubject,
+    from: senderEmail,
+    receivedAt: formatLocalDate(receivedAt)
+  });
 
   const filterResult = rfqFilter({
     subject,
@@ -203,6 +220,7 @@ const processMessage = async (
 
   if (!filterResult.passed) {
     console.log("[imap] ignored", {
+      uid,
       subject,
       from: senderEmail,
       score: filterResult.score,
@@ -229,6 +247,7 @@ const processMessage = async (
 
   if (existingCard) {
     console.log("[imap] duplicate skipped", {
+      uid,
       subject: normalizedSubject,
       from: senderEmail,
       receivedAt
@@ -248,7 +267,13 @@ const processMessage = async (
       source: "EMAIL"
     }
   });
-  console.log("[imap] created card", { subject, from: senderEmail, receivedAt });
+  await syncCardsCsvSafe();
+  console.log("[imap] created card", {
+    uid,
+    subject,
+    from: senderEmail,
+    receivedAt: formatLocalDate(receivedAt)
+  });
 
   await markSeen(client, uid);
   return { processed: true, ignored: false };
@@ -496,90 +521,89 @@ export const syncImapWindow = async (
     const since = startOfDayInTimeZone(from, TIME_ZONE);
     const before = startOfDayInTimeZone(addDays(to, 1), TIME_ZONE);
     console.log(
-      `[imap] Window search: SINCE ${formatLocalDate(since)} BEFORE ${formatLocalDate(before)}`
+      `[imap] Window search strategy: UID range + internalDate filter (fallback for server date-search issues)`
+    );
+    console.log(
+      `[imap] Window date bounds (info): SINCE ${formatLocalDate(since)} BEFORE ${formatLocalDate(before)}`
     );
 
-    for (
-      let cursor = new Date(since);
-      cursor < before && !fatalError;
-      cursor = addDays(cursor, 1)
-    ) {
-      const daySince = cursor;
-      const dayBefore = addDays(cursor, 1);
-      console.log(
-        `[imap] Window day search: SINCE ${formatLocalDate(daySince)} BEFORE ${formatLocalDate(dayBefore)}`
-      );
-      const uids = await withTimeout(
-        client.search({ since: daySince, before: dayBefore }, { uid: true }),
-        "search"
-      );
-      const uidList = Array.isArray(uids)
-        ? uids
-        : uids
-          ? Array.from(uids as Iterable<number>)
-          : [];
-      uidList.sort((a, b) => a - b);
-      fetched += uidList.length;
+    const allUidsRaw = await withTimeout(
+      client.search({ uid: "1:*" }, { uid: true }),
+      "search"
+    );
+    const allUids = Array.isArray(allUidsRaw)
+      ? allUidsRaw
+      : allUidsRaw
+        ? Array.from(allUidsRaw as Iterable<number>)
+        : [];
+    allUids.sort((a, b) => b - a);
+    console.log(`[imap] Window UID candidates ${allUids.length}`);
 
-      if (uidList.length > 0) {
-        console.log(`[imap] Window fetched ${uidList.length} messages`);
-        for (const uid of uidList) {
-          if (fatalError) {
-            break;
-          }
-          let message: { uid?: number; source?: Buffer; internalDate?: Date } | null = null;
-          try {
-            message = await withTimeout(
-              client.fetchOne(
-                uid,
-                {
-                  source: true,
-                  envelope: true,
-                  flags: true,
-                  internalDate: true
-                },
-                { uid: true }
-              ),
-              "fetchOne"
-            );
-          } catch (error) {
-            errors += 1;
-            console.error("[imap] error fetching uid", uid, error);
-            if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
-              fatalError = true;
-              break;
-            }
-            if (error instanceof Error && error.message.startsWith("sync_timeout:")) {
-              fatalError = true;
-              timedOut = true;
-              break;
-            }
-            continue;
-          }
-          if (!message?.uid || !message.internalDate) {
-            console.log("[imap] skipped message without uid/internalDate");
-            continue;
-          }
-          const internalDate = message.internalDate;
-          if (!(internalDate > from && internalDate <= to)) {
-            console.log("[imap] skipped out of range", {
-              uid: message.uid,
-              internalDate: formatLocalDate(internalDate)
-            });
-            continue;
-          }
-          try {
-            const result = await processMessage(client, message, config.mailbox);
-            if (result.processed) processed += 1;
-            if (result.ignored) ignored += 1;
-          } catch (error) {
-            errors += 1;
-            console.error("[imap] error processing uid", message.uid, error);
-            if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
-              fatalError = true;
-              break;
-            }
-          }
+    const candidateUids: number[] = [];
+    for await (const meta of client.fetch(
+      allUids,
+      { uid: true, internalDate: true },
+      { uid: true }
+    )) {
+      if (!meta.uid || !meta.internalDate) {
+        continue;
+      }
+      if (meta.internalDate > from && meta.internalDate <= to) {
+        candidateUids.push(meta.uid);
+      }
+    }
+    candidateUids.sort((a, b) => b - a);
+    fetched = candidateUids.length;
+    console.log(`[imap] Window fetched ${candidateUids.length} messages`);
+
+    for (const uid of candidateUids) {
+      if (fatalError) {
+        break;
+      }
+      console.log("[imap] fetch uid", { uid });
+      let message: { uid?: number; source?: Buffer; internalDate?: Date } | null = null;
+      try {
+        message = await withTimeout(
+          client.fetchOne(
+            uid,
+            {
+              source: true,
+              envelope: true,
+              flags: true,
+              internalDate: true
+            },
+            { uid: true }
+          ),
+          "fetchOne"
+        );
+      } catch (error) {
+        errors += 1;
+        console.error("[imap] error fetching uid", uid, error);
+        if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
+          fatalError = true;
+          break;
+        }
+        if (error instanceof Error && error.message.startsWith("sync_timeout:")) {
+          fatalError = true;
+          timedOut = true;
+          break;
+        }
+        continue;
+      }
+      if (!message?.uid || !message.internalDate) {
+        console.log("[imap] skipped message without uid/internalDate", { uid });
+        continue;
+      }
+      try {
+        const result = await processMessage(client, message, config.mailbox);
+        if (result.processed) processed += 1;
+        if (result.ignored) ignored += 1;
+      } catch (error) {
+        errors += 1;
+        console.error("[imap] error processing uid", message.uid, error);
+        if (isNoConnectionError(error) || isInvalidMessageSetError(error)) {
+          fatalError = true;
+          break;
         }
       }
     }
