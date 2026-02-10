@@ -3,7 +3,7 @@ import {
   DndContext,
   DragOverlay,
   PointerSensor,
-  closestCorners,
+  pointerWithin,
   useDroppable,
   useSensor,
   useSensors
@@ -51,8 +51,11 @@ const TIME_ZONE = "America/Monterrey";
 
 type StatusKey = (typeof statusKeys)[number];
 
+const toStatusKey = (status: Card["status"]): StatusKey =>
+  status === "QUOTED" ? "CONTACTED" : status;
+
 const normalizeOrder = (cards: Card[]) =>
-  statusKeys.flatMap((key) => cards.filter((card) => card.status === key));
+  statusKeys.flatMap((key) => cards.filter((card) => toStatusKey(card.status) === key));
 
 const buildStatusBuckets = (cards: Card[]) => {
   const buckets: Record<StatusKey, Card[]> = {
@@ -63,11 +66,7 @@ const buildStatusBuckets = (cards: Card[]) => {
     LOST: []
   };
   cards.forEach((card) => {
-    if (card.status === "QUOTED") {
-      buckets.CONTACTED.push(card);
-      return;
-    }
-    buckets[card.status].push(card);
+    buckets[toStatusKey(card.status)].push(card);
   });
   return buckets;
 };
@@ -127,7 +126,13 @@ function SortableCard({ card, onOpen, isDraggingRef, lang }: SortableCardProps) 
     transform,
     transition,
     isDragging
-  } = useSortable({ id: card.id });
+  } = useSortable({
+    id: card.id,
+    data: {
+      type: "card",
+      status: toStatusKey(card.status)
+    }
+  });
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -490,7 +495,10 @@ export default function App() {
 
   const activeCard = activeId ? cards.find((card) => card.id === activeId) : null;
 
-  const handleDragEnd = (event: { active: { id: string | number }; over: { id: string | number } | null }) => {
+  const handleDragEnd = (event: {
+    active: { id: string | number };
+    over: { id: string | number; data?: { current?: { status?: StatusKey } } } | null;
+  }) => {
     const activeCardId = String(event.active.id);
     const overId = event.over?.id ? String(event.over.id) : null;
     setActiveId(null);
@@ -505,10 +513,11 @@ export default function App() {
     if (!current) return;
 
     const overCard = cards.find((card) => card.id === overId);
-    let targetStatus: StatusKey | null = overCard
-      ? overCard.status === "QUOTED"
-        ? "CONTACTED"
-        : overCard.status
+    const targetStatusFromData = event.over?.data?.current?.status;
+    const targetStatus: StatusKey | null = targetStatusFromData
+      ? targetStatusFromData
+      : overCard
+        ? toStatusKey(overCard.status)
       : typeof overId === "string" && overId.startsWith("column:")
         ? (overId.replace("column:", "") as StatusKey)
         : null;
@@ -516,11 +525,11 @@ export default function App() {
     if (!targetStatus) return;
 
     // Normalize current status to handle "QUOTED" -> "CONTACTED"
-    const currentStatus: StatusKey = current.status === "QUOTED" ? "CONTACTED" : (current.status as StatusKey);
+    const currentStatus: StatusKey = toStatusKey(current.status);
 
     if (currentStatus === targetStatus && overCard) {
       const statusCards = cards.filter((card) => {
-        const s = card.status === "QUOTED" ? "CONTACTED" : card.status;
+        const s = toStatusKey(card.status);
         return s === currentStatus;
       });
       const oldIndex = statusCards.findIndex((card) => card.id === current.id);
@@ -529,7 +538,7 @@ export default function App() {
         const reordered = arrayMove(statusCards, oldIndex, newIndex);
         const nextCards = normalizeOrder([
           ...cards.filter((card) => {
-            const s = card.status === "QUOTED" ? "CONTACTED" : card.status;
+            const s = toStatusKey(card.status);
             return s !== currentStatus;
           }),
           ...reordered
@@ -662,7 +671,7 @@ export default function App() {
           {!cardsLoading && cards.length > 0 && (
             <DndContext
               sensors={sensors}
-              collisionDetection={closestCorners}
+              collisionDetection={pointerWithin}
               onDragStart={(event) => {
                 isDraggingRef.current = true;
                 setActiveId(String(event.active.id));

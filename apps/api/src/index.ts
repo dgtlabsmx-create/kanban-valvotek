@@ -120,11 +120,32 @@ app.post("/cards", async (req, res) => {
     sourceValue = source;
   }
 
+  const normalizedSubject = subject.trim();
+  const normalizedSenderEmail = senderEmail.trim().toLowerCase();
+  const duplicateWindowStart = new Date(receivedAtValue.getTime() - 2 * 60 * 1000);
+  const duplicateWindowEnd = new Date(receivedAtValue.getTime() + 2 * 60 * 1000);
+  const duplicate = await prisma.card.findFirst({
+    where: {
+      source: sourceValue,
+      subject: normalizedSubject,
+      senderEmail: normalizedSenderEmail,
+      receivedAt: {
+        gte: duplicateWindowStart,
+        lte: duplicateWindowEnd
+      }
+    }
+  });
+
+  if (duplicate) {
+    res.status(200).json(duplicate);
+    return;
+  }
+
   const card = await prisma.card.create({
     data: {
-      subject,
+      subject: normalizedSubject,
       senderName,
-      senderEmail,
+      senderEmail: normalizedSenderEmail,
       body: typeof body === "string" && body.trim() ? body.trim() : null,
       receivedAt: receivedAtValue,
       source: sourceValue

@@ -187,11 +187,12 @@ const processMessage = async (
   const subject = parsed.subject ?? "";
   const from = parsed.from?.value?.[0];
   const senderName = from?.name ?? "";
-  const senderEmail = from?.address ?? "";
+  const senderEmail = (from?.address ?? "").trim().toLowerCase();
   const receivedAt = parsed.date ?? new Date();
   const text = parsed.text ?? parsed.html ?? "";
   const attachments = parsed.attachments ?? [];
   const uid = message.uid;
+  const normalizedSubject = subject.trim();
 
   const filterResult = rfqFilter({
     subject,
@@ -211,9 +212,34 @@ const processMessage = async (
     return { processed: false, ignored: true };
   }
 
+  const receivedAtWindowStart = new Date(receivedAt.getTime() - 1000);
+  const receivedAtWindowEnd = new Date(receivedAt.getTime() + 1000);
+  const existingCard = await prisma.card.findFirst({
+    where: {
+      source: "EMAIL",
+      subject: normalizedSubject,
+      senderEmail,
+      receivedAt: {
+        gte: receivedAtWindowStart,
+        lte: receivedAtWindowEnd
+      }
+    },
+    select: { id: true }
+  });
+
+  if (existingCard) {
+    console.log("[imap] duplicate skipped", {
+      subject: normalizedSubject,
+      from: senderEmail,
+      receivedAt
+    });
+    await markSeen(client, uid);
+    return { processed: false, ignored: true };
+  }
+
   await prisma.card.create({
     data: {
-      subject,
+      subject: normalizedSubject,
       senderName,
       senderEmail,
       body: text || null,
