@@ -97,6 +97,26 @@ const formatPriority = (lang: Lang, value: Card["priority"]) => {
   return t(lang, "priority_medium");
 };
 
+const decodeHtmlEntities = (input: string) =>
+  input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">");
+
+const cleanBodyForDisplay = (value: string | null | undefined) => {
+  if (!value) return "";
+  const looksLikeHtml = /<[^>]+>/.test(value);
+  if (!looksLikeHtml) return value.trim();
+  const noScripts = value
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const noTags = noScripts.replace(/<\/?[^>]+>/g, " ");
+  return decodeHtmlEntities(noTags).replace(/\s+/g, " ").trim();
+};
+
 const fetchWithTimeout = async (
   url: string,
   options: RequestInit | undefined,
@@ -792,7 +812,7 @@ export default function App() {
               <div className="email-body">
                 <div className="email-body-title">{t(lang, "email_body")}</div>
                 <pre className="email-body-content">
-                  {selectedCard.body || t(lang, "no_email_body")}
+                  {cleanBodyForDisplay(selectedCard.body) || t(lang, "no_email_body")}
                 </pre>
               </div>
 

@@ -131,6 +131,25 @@ const addDays = (value: Date, days: number) => {
   return date;
 };
 
+const decodeHtmlEntities = (input: string) =>
+  input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">");
+
+const cleanEmailBody = (value: unknown) => {
+  if (typeof value !== "string") return "";
+  const withoutScripts = value
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const withoutTags = withoutScripts.replace(/<\/?[^>]+>/g, " ");
+  const decoded = decodeHtmlEntities(withoutTags);
+  return decoded.replace(/\s+/g, " ").trim();
+};
+
 const startOfDayInTimeZone = (value: Date, timeZone: string) => {
   const dtf = new Intl.DateTimeFormat("en-US", {
     timeZone,
@@ -195,12 +214,7 @@ const processMessage = async (
   const senderName = from?.name ?? "";
   const senderEmail = (from?.address ?? "").trim().toLowerCase();
   const receivedAt = parsed.date ?? new Date();
-  const text =
-    typeof parsed.text === "string"
-      ? parsed.text
-      : typeof parsed.html === "string"
-        ? parsed.html
-        : "";
+  const text = cleanEmailBody(parsed.text) || cleanEmailBody(parsed.html);
   const attachments = parsed.attachments ?? [];
   const uid = message.uid;
   const normalizedSubject = subject.trim();
