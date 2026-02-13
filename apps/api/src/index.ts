@@ -15,6 +15,7 @@ dotenv.config();
 
 const app = express();
 const port = Number(process.env.PORT) || 3001;
+const adminAccessKey = process.env.ADMIN_ACCESS_KEY?.trim() ?? "";
 
 app.use(express.json());
 
@@ -32,6 +33,23 @@ app.use((_req, res, next) => {
 
 app.get("/health", (_req, res) => {
   res.json({ ok: true });
+});
+
+app.post("/access/resolve", (req, res) => {
+  const key = typeof req.body?.key === "string" ? req.body.key.trim() : "";
+  if (!adminAccessKey) {
+    res.status(500).json({ error: "access_keys_not_configured" });
+    return;
+  }
+  if (!key) {
+    res.status(400).json({ error: "missing_key" });
+    return;
+  }
+  if (key === adminAccessKey) {
+    res.json({ role: "admin" });
+    return;
+  }
+  res.status(401).json({ error: "invalid_key" });
 });
 
 const cardStatusValues = ["NEW", "CONTACTED", "NEGOTIATION", "WON", "LOST"] as const;

@@ -6,9 +6,11 @@
 2. Copy env examples:
    - `apps/api/.env.example` → `apps/api/.env`
    - `apps/web/.env.example` → `apps/web/.env`
-3. Run migrations:
+3. Configure access key in `apps/api/.env`:
+   - `ADMIN_ACCESS_KEY`
+4. Run migrations:
    - `npm run db:migrate --workspace apps/api`
-4. `npm run dev`
+5. `npm run dev`
 
 ## URLs
 
@@ -20,6 +22,11 @@
 - `VITE_AUTO_REFRESH=true|false`
 - `VITE_REFRESH_INTERVAL_MS=15000`
 - `VITE_SYNC_MODE=auto|manual` (auto calls `/sync/email/window` without inputs)
+
+## Access Modes
+
+- default public view: Kanban-only (no sync/export controls)
+- `admin`: unlock from `Admin` button using `ADMIN_ACCESS_KEY` for full UI with sync/export buttons
 
 ## Prisma Studio
 

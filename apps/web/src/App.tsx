@@ -44,6 +44,8 @@ type Comment = {
   createdAt: string;
 };
 
+type AccessRole = "admin" | "normal";
+
 const statusKeys = ["NEW", "CONTACTED", "NEGOTIATION", "WON", "LOST"] as const;
 
 const DEFAULT_API_URL = "http://localhost:3001";
@@ -262,6 +264,11 @@ export default function App() {
   const [windowResult, setWindowResult] = useState<string>("");
   const [windowError, setWindowError] = useState<string | null>(null);
   const [windowSyncing, setWindowSyncing] = useState<boolean>(false);
+  const [accessRole, setAccessRole] = useState<AccessRole>("normal");
+  const [accessKey, setAccessKey] = useState<string>("");
+  const [accessLoading, setAccessLoading] = useState<boolean>(false);
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [showAdminPrompt, setShowAdminPrompt] = useState<boolean>(false);
   const apiUrl = import.meta.env.VITE_API_URL || DEFAULT_API_URL;
 
 
@@ -303,6 +310,41 @@ export default function App() {
     } catch (error) {
       setStatus("error");
     }
+  };
+
+  const resolveAccess = async () => {
+    const key = accessKey.trim();
+    if (!key) {
+      setAccessError(t(lang, "access_invalid"));
+      return;
+    }
+    setAccessLoading(true);
+    setAccessError(null);
+    try {
+      const res = await fetch(`${apiUrl}/access/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key })
+      });
+      if (!res.ok) {
+        throw new Error("invalid");
+      }
+      const data = (await res.json()) as { role: AccessRole };
+      setAccessRole(data.role);
+      setShowAdminPrompt(false);
+      setAccessKey("");
+    } catch {
+      setAccessError(t(lang, "access_invalid"));
+    } finally {
+      setAccessLoading(false);
+    }
+  };
+
+  const clearAccess = () => {
+    setAccessRole("normal");
+    setAccessError(null);
+    setAccessKey("");
+    setShowAdminPrompt(false);
   };
 
   const downloadCardsCsv = () => {
@@ -615,8 +657,10 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadCards();
+    void loadCards();
   }, []);
+
+  const isAdmin = accessRole === "admin";
 
   return (
     <div className="page">
@@ -634,61 +678,99 @@ export default function App() {
             <option value="en">{t(lang, "language_en")}</option>
           </select>
         </label>
-        <button onClick={checkApi} disabled={status === "loading"}>
-          {status === "loading"
-            ? t(lang, "checking")
-            : status === "idle"
-              ? t(lang, "check_api")
-              : t(lang, "hide_api")}
-        </button>
-        <button onClick={downloadCardsCsv} type="button" style={{ marginLeft: 12 }}>
-          {t(lang, "download_csv")}
-        </button>
-
-        <div className="result">
-          {status === "idle" && <span>{t(lang, "result_idle")}</span>}
-          {status === "error" && (
-            <span className="error">{t(lang, "error_reaching_api")}</span>
-          )}
-          {status === "done" && result && (
-            <pre>{JSON.stringify(result, null, 2)}</pre>
-          )}
-          {windowResult && <div className="muted">{windowResult}</div>}
-          {windowError && <div className="error">{windowError}</div>}
-        </div>
-
-        <section className="cards">
-          <div className="window-panel">
-            <label className="window-field">
-              {t(lang, "from_t1")}
+        {!isAdmin && (
+          <button onClick={() => setShowAdminPrompt((prev) => !prev)} type="button">
+            {t(lang, "admin_button")}
+          </button>
+        )}
+        {!isAdmin && showAdminPrompt && (
+          <>
+            <label style={{ marginLeft: 12 }}>
+              {t(lang, "access_key")}
               <input
-                type="datetime-local"
-                value={windowFrom}
-                onChange={(event) => setWindowFrom(event.target.value)}
-              />
-            </label>
-            <label className="window-field">
-              {t(lang, "to_t2")}
-              <input
-                type="datetime-local"
-                value={windowTo}
-                onChange={(event) => setWindowTo(event.target.value)}
+                type="password"
+                value={accessKey}
+                onChange={(event) => setAccessKey(event.target.value)}
+                placeholder={t(lang, "access_key_placeholder")}
+                style={{ marginLeft: 8 }}
               />
             </label>
             <button
-              onClick={syncWindowManual}
-              disabled={windowSyncing}
-            >
-              {windowSyncing ? t(lang, "syncing") : t(lang, "sync_window")}
-            </button>
-            <button
-              onClick={syncSinceLast}
-              disabled={windowSyncing}
+              type="button"
+              onClick={resolveAccess}
+              disabled={accessLoading}
               style={{ marginLeft: 12 }}
             >
-              {windowSyncing ? t(lang, "syncing") : t(lang, "sync_since_last")}
+              {accessLoading ? t(lang, "access_loading") : t(lang, "access_submit")}
             </button>
-          </div>
+          </>
+        )}
+        {isAdmin && (
+          <>
+            <button onClick={checkApi} disabled={status === "loading"}>
+              {status === "loading"
+                ? t(lang, "checking")
+                : status === "idle"
+                  ? t(lang, "check_api")
+                  : t(lang, "hide_api")}
+            </button>
+            <button onClick={downloadCardsCsv} type="button" style={{ marginLeft: 12 }}>
+              {t(lang, "download_csv")}
+            </button>
+            <div className="result">
+              {status === "idle" && <span>{t(lang, "result_idle")}</span>}
+              {status === "error" && (
+                <span className="error">{t(lang, "error_reaching_api")}</span>
+              )}
+              {status === "done" && result && (
+                <pre>{JSON.stringify(result, null, 2)}</pre>
+              )}
+              {windowResult && <div className="muted">{windowResult}</div>}
+              {windowError && <div className="error">{windowError}</div>}
+            </div>
+          </>
+        )}
+        {isAdmin && (
+          <button onClick={clearAccess} type="button" style={{ marginLeft: 12 }}>
+            {t(lang, "admin_logout")}
+          </button>
+        )}
+        {!isAdmin && accessError && <div className="error">{accessError}</div>}
+
+        <section className="cards">
+          {isAdmin && (
+            <div className="window-panel">
+              <label className="window-field">
+                {t(lang, "from_t1")}
+                <input
+                  type="datetime-local"
+                  value={windowFrom}
+                  onChange={(event) => setWindowFrom(event.target.value)}
+                />
+              </label>
+              <label className="window-field">
+                {t(lang, "to_t2")}
+                <input
+                  type="datetime-local"
+                  value={windowTo}
+                  onChange={(event) => setWindowTo(event.target.value)}
+                />
+              </label>
+              <button
+                onClick={syncWindowManual}
+                disabled={windowSyncing}
+              >
+                {windowSyncing ? t(lang, "syncing") : t(lang, "sync_window")}
+              </button>
+              <button
+                onClick={syncSinceLast}
+                disabled={windowSyncing}
+                style={{ marginLeft: 12 }}
+              >
+                {windowSyncing ? t(lang, "syncing") : t(lang, "sync_since_last")}
+              </button>
+            </div>
+          )}
           <h2>{t(lang, "kanban_title")}</h2>
           {cardsLoading && <div>{t(lang, "loading_cards")}</div>}
           {cardsError && <div className="error">{cardsError}</div>}
